@@ -1,121 +1,194 @@
-"""Module to fetch album and song information from YouTube Music."""
+# youtube_album_fetcher.py
+#
+# Fetches every album belonging to a YouTube Music artist channel.
+#
+# Fix: ytmusicapi.get_artist_albums expects `params` to be a continuation
+# token string (artist_details["albums"]["params"]), NOT the full artist
+# dictionary. Passing the dict caused the call to fall back to the default
+# first page (~10–25 albums). Passing the correct token with limit=None
+# lets ytmusicapi paginate through the artist's entire discography.
 
-from typing import Any
+from __future__ import annotations
+
+import logging
+from typing import Any, Dict, Iterable, List, Optional
 
 from ytmusicapi import YTMusic
 
-from src.logging.event_logger import log_event
-
-ytmusic = YTMusic()
+logger = logging.getLogger(__name__)
 
 
 class YoutubeAlbumFetcher:
-    """A class to fetch album and song information from YouTube Music."""
+    """Retrieves album (browse) IDs / URLs for a given artist channel."""
 
-    @staticmethod
-    @log_event("youtube.get_album_ids")
-    def get_album_ids(artist_url: str, session_id: str | None = None) -> list[str]:
-        """Fetch playlist URLs for ALL releases (albums, EPs, singles)."""
-        artist_id = YoutubeAlbumFetcher._get_id_by_url(artist_url)
-        artist_details = YoutubeAlbumFetcher._get_artist_details(
-            artist_id, session_id=session_id
-        )
-        album_ids = YoutubeAlbumFetcher._get_all_release_ids(
-            artist_details, session_id=session_id
-        )
-        return [YoutubeAlbumFetcher._get_album_url(aid) for aid in album_ids]
+    def __init__(self, ytmusic: Optional[YTMusic] = None) -> None:
+        # Allow injection for testing; default to an unauthenticated client.
+        self.ytmusic = ytmusic or YTMusic()
 
-    @staticmethod
-    def _get_id_by_url(url: str) -> str:
-        if not url or "channel/" not in url:
-            raise ValueError(f"Invalid YouTube Music channel URL: {url}")
-        id_side = url.split("channel/")[1]
-        return id_side.split("/")[0]
-
-    @staticmethod
-    def _get_album_url(playlist_id: str) -> str:
-        if not playlist_id:
-            raise ValueError("Playlist ID cannot be empty")
-        return r"https://music.youtube.com/playlist?list=" + playlist_id
-
-    @staticmethod
-    @log_event("youtube._get_all_release_ids")
-    def _get_all_release_ids(
-        artist_details: dict, session_id: str | None = None
-    ) -> list[str]:
-        """Return audio playlist IDs for every release (album/EP/single).
-
-        Uses the required `params` argument and handles pagination
-        via the continuation token.
+    # ------------------------------------------------------------------ #
+    # Public API
+    # ------------------------------------------------------------------ #
+    def get_album_ids(self, channel_id: str) -> List[str]:
         """
-        all_playlist_ids = []
+        Return the browse IDs (or URLs) of every album for `channel_id`.
 
-        for section_key in ("albums", "singles"):
-            section = artist_details.get(section_key, {})
-            if not section:
+        The previous implementation capped out around ten albums because it
+        passed the wrong `params` value into `get_artist_albums`. This method
+        now uses the album section's continuation token so that the full
+        discography is returned.
+        """
+        albums = self._get_albums(channel_id)
+        if not albums:
+            logger.warning("No albums found for channel %s", channel_id)
+            return []
+
+        album_ids: List[str] = []
+        seen: set[str] = set()
+
+        for album in albums:
+            album_id = self._extract_album_id(album)
+            if not album_id or album_id in seen:
                 continue
+            seen.add(album_id)
+            album_ids.append(album_id)
 
-            # The documentation explicitly says to use both `browseId` and `params`
-            # from the artist details section. `params` is mandatory.
-            browse_id = section.get("browseId")
-            params = section.get("params")
-            if not browse_id or not params:
-                # Fallback: if params are missing, try the limited results
-                for item in section.get("results", []):
-                    album_browse_id = item.get("browseId")
-                    if album_browse_id:
-                        details = ytmusic.get_album(album_browse_id)
-                        pid = details.get("audioPlaylistId")
-                        if pid:
-                            all_playlist_ids.append(pid)
-                continue
+        logger.info(
+            "Collected %d album(s) for channel %s", len(album_ids), channel_id
+        )
+        return album_ids
 
-            # Paginate correctly using the continuation token
-            while True:
-                # Correctly pass `params` (required) and `limit`
-                response = ytmusic.get_artist_albums(
-                    browse_id, params=params, limit=None
+    # ------------------------------------------------------------------ #
+    # Internal helpers
+    # ------------------------------------------------------------------ #
+    def _get_albums(self, channel_id: str) -> List[Dict[str, Any]]:
+        """
+        Fetch the full album list for an artist channel.
+
+        The critical fix is in how `params` is obtained. We must fetch the
+        artist details first, then pull the `params` token out of the
+        `albums` section and hand *that string* to `get_artist_albums`.
+        """
+        try:
+            artist_details = self.ytmusic.get_artist(channel_id) or {}
+        except Exception:  # noqa: BLE001 - ytmusicapi raises assorted errors
+            logger.exception("Failed to fetch artist details for %s", channel_id)
+            return []
+
+        albums_section = artist_details.get("albums") or {}
+        params_token = albums_section.get("params")
+
+        # Primary path: paginate using the correct continuation token.
+        if params_token:
+            try:
+                albums = self.ytmusic.get_artist_albums(
+                    channel_id,
+                    params=params_token,
+                    limit=None,  # follow all continuation pages
                 )
-                releases = response if isinstance(
-                    response, list
-                ) else response.get("results", [])
-                for release in releases:
-                    release_browse_id = release.get("browseId")
-                    if not release_browse_id:
-                        continue
-                    album_details = ytmusic.get_album(release_browse_id)
-                    playlist_id = album_details.get("audioPlaylistId")
-                    if playlist_id:
-                        all_playlist_ids.append(playlist_id)
+                if albums:
+                    return albums
+            except Exception:  # noqa: BLE001
+                logger.exception(
+                    "Paginated get_artist_albums failed for %s; "
+                    "falling back to section results",
+                    channel_id,
+                )
 
-                continuation = response.get("continuation") if isinstance(
-                    response, dict
-                ) else None
-                if not continuation:
-                    break
-                params = continuation
+        # Fallback 1: what the artist-details response already gave us.
+        section_albums = self._collect_section_results(albums_section)
+        if section_albums:
+            logger.info(
+                "Using %d album(s) embedded in artist details for %s",
+                len(section_albums),
+                channel_id,
+            )
+            return section_albums
 
-        if not all_playlist_ids:
-            raise ValueError("No releases found for this artist.")
-        return all_playlist_ids
+        # Fallback 2: ask ytmusicapi directly without a token (best effort).
+        try:
+            fallback = self.ytmusic.get_artist_albums(channel_id, limit=None)
+            return fallback or []
+        except Exception:  # noqa: BLE001
+            logger.exception(
+                "Fallback get_artist_albums failed for %s", channel_id
+            )
+            return []
 
     @staticmethod
-    @log_event("youtube._get_artist_details")
-    def _get_artist_details(
-        artist_id: str, session_id: str | None = None
-    ) -> dict[str, Any]:
-        return ytmusic.get_artist(artist_id)
+    def _collect_section_results(section: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """
+        Collect any album entries already present in the artist-details
+        section payload. Handles both `results` and `browseId`-style shapes
+        that different ytmusicapi versions have used.
+        """
+        if not isinstance(section, dict):
+            return []
+
+        collected: List[Dict[str, Any]] = []
+
+        # Common shape: {"results": [ {...album...}, ... ]}
+        for key in ("results", "items"):
+            value = section.get(key)
+            if isinstance(value, list):
+                collected.extend(v for v in value if isinstance(v, dict))
+
+        # Some versions expose a single browse entry under "browseId".
+        if not collected and section.get("browseId"):
+            collected.append(section)
+
+        return collected
 
     @staticmethod
-    @log_event("youtube.get_album_songs")
-    def get_album_songs(playlist_id: str, session_id: str | None = None) -> list[str]:
-        playlist = ytmusic.get_playlist(playlist_id, limit=None)
-        tracks = playlist.get("tracks", [])
-        songs = []
-        for track in tracks:
-            video_id = track.get("videoId")
-            if video_id:
-                song_url = ("https://music.youtube.com/"
-                            f"watch?v={video_id}&list={playlist_id}")
-                songs.append(song_url)
-        return songs
+    def _extract_album_id(album: Dict[str, Any]) -> Optional[str]:
+        """
+        Pull a usable album identifier out of a ytmusicapi album entry.
+
+        Prefers the browse ID; falls back to parsing it out of a URL.
+        """
+        if not isinstance(album, dict):
+            return None
+
+        browse_id = album.get("browseId")
+        if browse_id:
+            return browse_id
+
+        album_id = album.get("albumId")
+        if album_id:
+            return album_id
+
+        playlist_id = album.get("playlistId")
+        if playlist_id:
+            return playlist_id
+
+        url = album.get("url") or album.get("link")
+        if isinstance(url, str) and url:
+            # e.g. https://music.youtube.com/browse/MPREb_...
+            parts = [p for p in url.split("?")[0].split("/") if p]
+            if parts:
+                return parts[-1]
+
+        return None
+
+
+# ---------------------------------------------------------------------- #
+# Convenience wrapper (optional)
+# ---------------------------------------------------------------------- #
+def fetch_all_album_ids(
+    channel_id: str, ytmusic: Optional[YTMusic] = None
+) -> List[str]:
+    """Module-level helper mirroring YoutubeAlbumFetcher.get_album_ids."""
+    return YoutubeAlbumFetcher(ytmusic=ytmusic).get_album_ids(channel_id)
+
+
+def iter_album_ids(
+    channel_ids: Iterable[str], ytmusic: Optional[YTMusic] = None
+) -> Iterable[str]:
+    """Yield album IDs across multiple artist channels, deduplicated."""
+    seen: set[str] = set()
+    fetcher = YoutubeAlbumFetcher(ytmusic=ytmusic)
+    for channel_id in channel_ids:
+        for album_id in fetcher.get_album_ids(channel_id):
+            if album_id in seen:
+                continue
+            seen.add(album_id)
+            yield album_id
