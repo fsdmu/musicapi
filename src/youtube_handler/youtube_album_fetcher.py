@@ -100,8 +100,7 @@ class YoutubeAlbumFetcher:
             album_url: str,
             session_id: str | None = None,
     ) -> list[str]:
-        """
-        Return individual song URLs for a YouTube Music album or playlist.
+        """Return individual song URLs for a YouTube Music album or playlist.
 
         Called from ``MeTubeConnector._download_url`` to expand an album URL
         into its constituent tracks before queueing them.
@@ -331,8 +330,7 @@ class YoutubeAlbumFetcher:
     def _get_albums_via_search(
             self, channel_id: str, artist_name: str
     ) -> list[dict[str, Any]]:
-        """
-        Fallback: search YT Music for the artist's albums.
+        """Fallback: search YT Music for the artist's albums.
 
         Uses the PRIMARY credited artist of each result as the signal for
         "is this really our artist?". Compilations (primary = 'Various
