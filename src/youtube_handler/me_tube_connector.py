@@ -86,70 +86,52 @@ class MeTubeConnector:
 
     @log_event("metube._download_url")
     def _download_url(
-        self,
-        single_url: str,
-        quality: str,
-        download_format: str,
-        add_without_download: bool,
-        session_id: str | None = None,
+            self,
+            single_url: str,
+            quality: str,
+            download_format: str,
+            add_without_download: bool,
+            session_id: str | None = None,
     ) -> requests.Response | None:
-        """Download a single URL.
-
-            This only supports individual song and playlist URLs.
-
-        Args:
-            single_url: The YouTube URL to queue for download.
-            quality: Desired quality of the download.
-            download_format: Desired download_format of the download.
-            add_without_download: If True, will add the URL to the
-                database without queuing a download.
-            session_id: Optional session ID for logging.
-
-        Returns:
-            The response from the MeTube API if download was queued,
-                otherwise None.
-
-        Raises:
-            ValueError: If the URL format is unsupported.
-
-        """
         is_song = "watch" in single_url
         is_playlist = "playlist" in single_url
 
         if is_playlist:
-            album_result = self.db_connector.get_album(single_url)
-            if album_result is not None:
+            if self.db_connector.get_album(single_url) is not None:
                 return None
         elif is_song:
-            song_result = self.db_connector.get_song(single_url)
-            if song_result is not None:
+            if self.db_connector.get_song(single_url) is not None:
                 return None
         else:
             raise ValueError(f"Unsupported URL format: {single_url}")
 
+        me_tube_ok = True
         if not add_without_download:
             response = self._add_to_me_tube(
-                single_url,
-                quality,
-                download_format,
-                session_id=session_id,
+                single_url, quality, download_format, session_id=session_id,
             )
+            me_tube_ok = response is not None
         else:
             response = None
 
         if is_playlist:
             if "list=" not in single_url:
                 raise ValueError(f"Invalid playlist URL: {single_url}")
-
-            album_id = single_url.split("list=")[1].split("&")[0]
+            if not me_tube_ok:
+                logger.warning(
+                    f"[metube] not recording {single_url}; MeTube did not "
+                    f"accept it (will retry next run)"
+                )
+                return response
             self.db_connector.add_album(single_url)
             song_urls = YoutubeAlbumFetcher.get_album_songs(
-                album_id, session_id=session_id
+                single_url, session_id=session_id,
             )
             for song_url in song_urls:
                 self.db_connector.add_song(song_url)
         elif is_song:
-            self.db_connector.add_song(single_url)
+            if me_tube_ok:
+                self.db_connector.add_song(single_url)
 
         return response
 
@@ -179,11 +161,19 @@ class MeTubeConnector:
             "quality": quality,
             "format": download_format,
         }
-        response = requests.post(
-            f"{self.base_url}/add",
-            data=json.dumps(data),
-            headers={"Content-Type": "application/json"},
-        )
+        try:
+            response = requests.post(
+                f"{self.base_url}/add",
+                data=json.dumps(data),
+                headers={"Content-Type": "application/json"},
+                timeout=30,
+            )
+        except requests.RequestException as e:
+            logger.warning(
+                f"[metube] _add_to_me_tube failed for {single_url}: "
+                f"{type(e).__name__}: {e}"
+            )
+            return None
         if response.status_code != 200:
             return None
         return response
