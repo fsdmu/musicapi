@@ -339,6 +339,7 @@ def test_add_to_me_tube(mock_post, mock_db_connector):
         f"{base_url}/add",
         data=expected_data,
         headers={"Content-Type": "application/json"},
+        timeout=30,
     )
 
 
@@ -373,4 +374,5 @@ def test_add_to_me_tube_failure(mock_post, mock_db_connector):
         f"{base_url}/add",
         data=expected_data,
         headers={"Content-Type": "application/json"},
+        timeout=30,
     )
