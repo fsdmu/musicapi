@@ -147,9 +147,11 @@ class YoutubeDownloadHandler(DownloadHandlerBase):
                 and MeTubeConnector.
 
         """
-        album_urls = YoutubeAlbumFetcher.get_album_ids(
-            channel_url, session_id=session_id
+        album_urls = YoutubeAlbumFetcher().get_album_ids(
+            channel_url,
+            session_id=session_id
         )
+
         self.db_connector.add_artist(channel_url, auto_download=auto_download)
         for album_url in album_urls:
             try:

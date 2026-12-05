@@ -1,8 +1,7 @@
 """Fetch album and song URLs for YouTube Music artist channels."""
 
 import logging
-import os
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from ytmusicapi import YTMusic
@@ -22,7 +21,7 @@ SONG_URL_TEMPLATE = "https://music.youtube.com/watch?v={video_id}"
 RELEASE_SECTIONS = ("albums", "singles", "shows")
 
 # Shared unauthenticated YTMusic client for class-level helpers.
-_shared_ytmusic: Optional[YTMusic] = None
+_shared_ytmusic: YTMusic | None = None
 
 
 def _get_shared_ytmusic() -> YTMusic:
@@ -36,10 +35,11 @@ def _get_shared_ytmusic() -> YTMusic:
 class YoutubeAlbumFetcher:
     """Retrieves album URLs and per-album song URLs for artist channels."""
 
-    def __init__(self, ytmusic: Optional[YTMusic] = None) -> None:
+    def __init__(self, ytmusic: YTMusic | None = None) -> None:
+        """Initialize YoutubeAlbumFetcher."""
         self.ytmusic = ytmusic or YTMusic()
         self._attach_timeout(self.ytmusic)
-        self._playlist_id_cache: Dict[str, Optional[str]] = {}
+        self._playlist_id_cache: dict[str, str | None] = {}
 
     @staticmethod
     def _attach_timeout(yt: YTMusic, timeout: float = 15.0) -> None:
@@ -64,13 +64,21 @@ class YoutubeAlbumFetcher:
     # ------------------------------------------------------------------ #
     # Public API
     # ------------------------------------------------------------------ #
-    def get_album_ids(self, channel_id: str) -> List[str]:
+    def get_album_ids(
+            self, channel_id: str,
+            session_id: str | None = None
+    ) -> list[str]:
+        """Return playlist URLs for every album of ``channel_id``.
+
+        ``session_id`` is accepted for interface compatibility with the
+        download handler and is currently ignored here.
+        """
         albums = self._get_albums(channel_id)
         if not albums:
             logger.warning(f"No albums found for channel {channel_id}")
             return []
 
-        urls: List[str] = []
+        urls: list[str] = []
         seen: set[str] = set()
         skipped = 0
         for album in albums:
@@ -90,8 +98,8 @@ class YoutubeAlbumFetcher:
     @staticmethod
     def get_album_songs(
             album_url: str,
-            session_id: Optional[str] = None,
-    ) -> List[str]:
+            session_id: str | None = None,
+    ) -> list[str]:
         """
         Return individual song URLs for a YouTube Music album or playlist.
 
@@ -116,13 +124,15 @@ class YoutubeAlbumFetcher:
         try:
             if playlist_id:
                 album_data = ytmusic.get_playlist(playlist_id, limit=None) or {}
-            else:
+            elif browse_id:
                 album_data = ytmusic.get_album(browse_id) or {}
+            else:
+                return []
         except Exception:
             logger.exception(f"Failed to fetch album details for {album_url}")
             return []
 
-        song_urls: List[str] = []
+        song_urls: list[str] = []
         seen: set[str] = set()
         for track in album_data.get("tracks", []) or []:
             video_id = track.get("videoId")
@@ -144,16 +154,17 @@ class YoutubeAlbumFetcher:
     # Internal helpers
     # ------------------------------------------------------------------ #
     @staticmethod
-    def _parse_album_url(url: str) -> Tuple[Optional[str], Optional[str]]:
+    def _parse_album_url(url: str) -> tuple[str | None, str | None]:
         """Return (playlist_id, browse_id) parsed from a YT Music album URL."""
         if not url:
             return None, None
 
         parsed = urlparse(url)
         query = parse_qs(parsed.query)
-        playlist_id = (query.get("list") or [None])[0]
+        playlist_values = query.get("list") or []
+        playlist_id = playlist_values[0] if playlist_values else None
 
-        browse_id: Optional[str] = None
+        browse_id: str | None = None
         path = parsed.path.rstrip("/")
         if "/browse/" in path:
             browse_id = path.split("/browse/")[-1] or None
@@ -180,7 +191,7 @@ class YoutubeAlbumFetcher:
         return raw
 
     @staticmethod
-    def _album_key(entry: Dict[str, Any]) -> Optional[str]:
+    def _album_key(entry: dict[str, Any]) -> str | None:
         """Cheap dedupe key: first identifier present on the entry."""
         if not isinstance(entry, dict):
             return None
@@ -191,20 +202,20 @@ class YoutubeAlbumFetcher:
             or entry.get("albumId")
         )
 
-    def _get_albums(self, channel_id: str) -> List[Dict[str, Any]]:
-        """
-        Fetch albums via manual InnerTube pagination across release sections,
-        then merge with search/preloaded fallbacks for completeness.
+    def _get_albums(self, channel_id: str) -> list[dict[str, Any]]:
+        """Fetch albums via manual InnerTube pagination plus fallbacks.
 
-        The primary path iterates every release section (`albums`, `singles`,
-        `shows`) that exposes a `params` token and calls `get_artist_albums`
-        with that token. This bypasses the `musicShelfRenderer` parsing bug
-        and retrieves the full discography, not just the first inline preview.
+        Iterates every release section (`albums`, `singles`, `shows`) that
+        exposes a `params` token and calls `get_artist_albums` with it, then
+        merges with a search-based fallback and the inline previews.
+
+        This bypasses the `musicShelfRenderer` parsing bug in ytmusicapi and
+        retrieves the full discography, not just the first inline preview.
         """
         channel_id = self._sanitize_channel_id(channel_id)
 
         artist_name = ""
-        artist_details: Dict[str, Any] = {}
+        artist_details: dict[str, Any] = {}
         try:
             artist_details = self.ytmusic.get_artist(channel_id) or {}
             artist_name = artist_details.get("name") or ""
@@ -219,7 +230,7 @@ class YoutubeAlbumFetcher:
             f"sections={[s for s in RELEASE_SECTIONS if artist_details.get(s)]}"
         )
 
-        strategy_results: List[Tuple[str, List[Dict[str, Any]]]] = []
+        strategy_results: list[tuple[str, list[dict[str, Any]]]] = []
 
         # --- Primary strategy: manual pagination over every release section ---
         paginated = self._get_albums_via_pagination(channel_id, artist_details)
@@ -233,14 +244,14 @@ class YoutubeAlbumFetcher:
             ))
 
         # Preloaded results from every section, as a last resort.
-        preloaded: List[Dict[str, Any]] = []
+        preloaded: list[dict[str, Any]] = []
         for section_key in RELEASE_SECTIONS:
             section = artist_details.get(section_key) or {}
             preloaded.extend(self._collect_section_results(section))
         strategy_results.append(("3-preloaded", preloaded))
 
         # Merge and dedupe
-        merged: List[Dict[str, Any]] = []
+        merged: list[dict[str, Any]] = []
         seen: set[str] = set()
         for label, entries in strategy_results:
             added = 0
@@ -261,16 +272,16 @@ class YoutubeAlbumFetcher:
         return merged
 
     def _get_albums_via_pagination(
-            self, channel_id: str, artist_details: Dict[str, Any]
-    ) -> List[Dict[str, Any]]:
+            self, channel_id: str, artist_details: dict[str, Any]
+    ) -> list[dict[str, Any]]:
+        """Walk every release section, inline preview plus pagination.
+
+        Always includes the inline preview (what YouTube currently shows on
+        the artist page); additionally paginates when the section exposes a
+        `params` token and `get_artist_albums` accepts it. Callers dedupe,
+        so overlapping preview/paginated entries are harmless.
         """
-        Walk every release section. Always include the inline preview (what
-        YouTube currently shows on the artist page); additionally paginate
-        when the section exposes a `params` token and `get_artist_albums`
-        accepts it. Callers dedupe, so overlapping preview/paginated entries
-        are harmless.
-        """
-        collected: List[Dict[str, Any]] = []
+        collected: list[dict[str, Any]] = []
 
         for section_key in RELEASE_SECTIONS:
             section = artist_details.get(section_key) or {}
@@ -319,7 +330,7 @@ class YoutubeAlbumFetcher:
 
     def _get_albums_via_search(
             self, channel_id: str, artist_name: str
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """
         Fallback: search YT Music for the artist's albums.
 
@@ -350,10 +361,10 @@ class YoutubeAlbumFetcher:
 
         target = artist_name.strip().casefold()
 
-        def _norm(name: Optional[str]) -> str:
+        def _norm(name: str | None) -> str:
             return (name or "").strip().casefold().split("(")[0].strip()
 
-        def _name_matches(name: Optional[str]) -> bool:
+        def _name_matches(name: str | None) -> bool:
             n = _norm(name)
             if not n or not target:
                 return False
@@ -365,17 +376,17 @@ class YoutubeAlbumFetcher:
                 return True
             return False
 
-        def _primary(entry: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        def _primary(entry: dict[str, Any]) -> dict[str, Any] | None:
             artists = entry.get("artists") or []
             return artists[0] if artists else None
 
-        def _matches_by_id(entry: Dict[str, Any]) -> bool:
+        def _matches_by_id(entry: dict[str, Any]) -> bool:
             return any(
                 (a.get("id") == channel_id)
                 for a in entry.get("artists") or []
             )
 
-        def _matches_by_primary(entry: Dict[str, Any]) -> bool:
+        def _matches_by_primary(entry: dict[str, Any]) -> bool:
             p = _primary(entry)
             return bool(p and _name_matches(p.get("name")))
 
@@ -418,13 +429,13 @@ class YoutubeAlbumFetcher:
 
     @staticmethod
     def _collect_section_results(
-        section: Dict[str, Any],
-    ) -> List[Dict[str, Any]]:
+        section: dict[str, Any],
+    ) -> list[dict[str, Any]]:
         """Collect album entries already present in an artist-details section."""
         if not isinstance(section, dict):
             return []
 
-        collected: List[Dict[str, Any]] = []
+        collected: list[dict[str, Any]] = []
         for key in ("results", "items"):
             value = section.get(key)
             if isinstance(value, list):
@@ -435,7 +446,7 @@ class YoutubeAlbumFetcher:
 
         return collected
 
-    def _album_playlist_url(self, album: Dict[str, Any]) -> Optional[str]:
+    def _album_playlist_url(self, album: dict[str, Any]) -> str | None:
         """Return a downloadable playlist URL for a ytmusicapi album entry.
 
         Caches ``browseId -> audioPlaylistId`` so a repeated album from
@@ -452,7 +463,7 @@ class YoutubeAlbumFetcher:
             return ALBUM_PLAYLIST_URL_TEMPLATE.format(playlist_id=playlist_id)
 
         browse_id = album.get("browseId")
-        if not browse_id:
+        if not isinstance(browse_id, str) or not browse_id:
             return None
 
         # Cache hit?
