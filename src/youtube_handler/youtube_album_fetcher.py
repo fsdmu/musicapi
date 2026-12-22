@@ -65,8 +65,7 @@ class YoutubeAlbumFetcher:
     # Public API
     # ------------------------------------------------------------------ #
     def get_album_ids(
-            self, channel_id: str,
-            session_id: str | None = None
+        self, channel_id: str, session_id: str | None = None
     ) -> list[str]:
         """Return playlist URLs for every album of ``channel_id``.
 
@@ -97,8 +96,8 @@ class YoutubeAlbumFetcher:
 
     @staticmethod
     def get_album_songs(
-            album_url: str,
-            session_id: str | None = None,
+        album_url: str,
+        session_id: str | None = None,
     ) -> list[str]:
         """Return individual song URLs for a YouTube Music album or playlist.
 
@@ -237,10 +236,12 @@ class YoutubeAlbumFetcher:
 
         # --- Fallbacks (search, preloaded) for anything pagination missed ---
         if artist_name:
-            strategy_results.append((
-                "2-search",
-                self._get_albums_via_search(channel_id, artist_name),
-            ))
+            strategy_results.append(
+                (
+                    "2-search",
+                    self._get_albums_via_search(channel_id, artist_name),
+                )
+            )
 
         # Preloaded results from every section, as a last resort.
         preloaded: list[dict[str, Any]] = []
@@ -271,7 +272,7 @@ class YoutubeAlbumFetcher:
         return merged
 
     def _get_albums_via_pagination(
-            self, channel_id: str, artist_details: dict[str, Any]
+        self, channel_id: str, artist_details: dict[str, Any]
     ) -> list[dict[str, Any]]:
         """Walk every release section, inline preview plus pagination.
 
@@ -328,7 +329,7 @@ class YoutubeAlbumFetcher:
         return collected
 
     def _get_albums_via_search(
-            self, channel_id: str, artist_name: str
+        self, channel_id: str, artist_name: str
     ) -> list[dict[str, Any]]:
         """Fallback: search YT Music for the artist's albums.
 
@@ -347,9 +348,7 @@ class YoutubeAlbumFetcher:
             )
             return []
         try:
-            results = self.ytmusic.search(
-                artist_name, filter="albums", limit=30
-            ) or []
+            results = self.ytmusic.search(artist_name, filter="albums", limit=30) or []
         except Exception as e:
             logger.warning(
                 f"[search] failed for {artist_name}: "
@@ -379,10 +378,7 @@ class YoutubeAlbumFetcher:
             return artists[0] if artists else None
 
         def _matches_by_id(entry: dict[str, Any]) -> bool:
-            return any(
-                (a.get("id") == channel_id)
-                for a in entry.get("artists") or []
-            )
+            return any((a.get("id") == channel_id) for a in entry.get("artists") or [])
 
         def _matches_by_primary(entry: dict[str, Any]) -> bool:
             p = _primary(entry)
@@ -478,8 +474,7 @@ class YoutubeAlbumFetcher:
         except Exception as e:
             msg = str(e).splitlines()[0][:120]
             logger.warning(
-                f"[resolve] get_album({browse_id}) failed: "
-                f"{type(e).__name__}: {msg}"
+                f"[resolve] get_album({browse_id}) failed: {type(e).__name__}: {msg}"
             )
             self._playlist_id_cache[browse_id] = None
             return None

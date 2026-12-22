@@ -86,12 +86,12 @@ class MeTubeConnector:
 
     @log_event("metube._download_url")
     def _download_url(
-            self,
-            single_url: str,
-            quality: str,
-            download_format: str,
-            add_without_download: bool,
-            session_id: str | None = None,
+        self,
+        single_url: str,
+        quality: str,
+        download_format: str,
+        add_without_download: bool,
+        session_id: str | None = None,
     ) -> requests.Response | None:
         is_song = "watch" in single_url
         is_playlist = "playlist" in single_url
@@ -108,7 +108,10 @@ class MeTubeConnector:
         me_tube_ok = True
         if not add_without_download:
             response = self._add_to_me_tube(
-                single_url, quality, download_format, session_id=session_id,
+                single_url,
+                quality,
+                download_format,
+                session_id=session_id,
             )
             me_tube_ok = response is not None
         else:
@@ -125,7 +128,8 @@ class MeTubeConnector:
                 return response
             self.db_connector.add_album(single_url)
             song_urls = YoutubeAlbumFetcher.get_album_songs(
-                single_url, session_id=session_id,
+                single_url,
+                session_id=session_id,
             )
             for song_url in song_urls:
                 self.db_connector.add_song(song_url)

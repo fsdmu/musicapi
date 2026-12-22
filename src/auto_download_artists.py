@@ -14,8 +14,10 @@ logger.setLevel(logging.INFO)
 def main():
     """Automatically downloads albums from artists marked for auto-download."""
     import logging
-    logging.basicConfig(level=logging.INFO,
-                        format="%(levelname)-7s %(name)s: %(message)s")
+
+    logging.basicConfig(
+        level=logging.INFO, format="%(levelname)-7s %(name)s: %(message)s"
+    )
     db = DatabaseConnector()
     mt = MeTubeConnector(base_url=None)
 
@@ -30,9 +32,7 @@ def main():
                 logger.warning(f"No albums found for artist {artist_url}")
                 continue
             mt.queue_download(album_urls)
-            logger.info(
-                f"Queued {len(album_urls)} album(s) for artist {artist_url}"
-            )
+            logger.info(f"Queued {len(album_urls)} album(s) for artist {artist_url}")
         except Exception as e:
             logger.error(f"Error processing artist {artist_url}: {e}")
 
