@@ -4,7 +4,7 @@ import os
 from typing import Any
 
 import sqlalchemy as sa
-from sqlalchemy import Engine, Row, insert, select
+from sqlalchemy import Engine, Row, Select, insert, select
 from sqlalchemy.orm import DeclarativeBase
 
 
@@ -71,7 +71,7 @@ class DatabaseConnector:
             The artist ID if found, otherwise None.
 
         """
-        stmt = select(Artist.id).where(Artist.url == artist_url)
+        stmt: Select[Any] = select(Artist.id).where(Artist.url == artist_url)
         with self.engine.connect() as conn:
             result = conn.execute(stmt).fetchone()
             return result[0] if result else None
@@ -181,7 +181,7 @@ class DatabaseConnector:
             The song ID if found, otherwise None.
 
         """
-        stmt = select(Song.id).where(Song.url == song_url)
+        stmt: Select[Any] = select(Song.id).where(Song.url == song_url)
         with self.engine.connect() as conn:
             result = conn.execute(stmt).fetchone()
 
@@ -209,7 +209,7 @@ class DatabaseConnector:
             The album ID if found, otherwise None.
 
         """
-        stmt = select(Album.id).where(Album.url == album_url)
+        stmt: Select[Any] = select(Album.id).where(Album.url == album_url)
         with self.engine.connect() as conn:
             result = conn.execute(stmt).fetchone()
             return result[0] if result else None

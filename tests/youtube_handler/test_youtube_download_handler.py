@@ -117,7 +117,11 @@ def test_handle_channel_url(
     song_url = "https://example.com/song1"
     album_songs = [song_url]
 
-    mock_youtube_album_fetcher.get_album_ids.return_value = album_urls
+    # Code calls YoutubeAlbumFetcher().get_album_ids(...) — instance method,
+    # so the mock lives on the returned instance, not the class itself.
+    mock_youtube_album_fetcher.return_value.get_album_ids.return_value = album_urls
+    # Code calls YoutubeAlbumFetcher.get_album_songs(...) — static method,
+    # so the mock lives on the class itself.
     mock_youtube_album_fetcher.get_album_songs.return_value = album_songs
 
     handler = YoutubeDownloadHandler(db_connector=mock_db_connector)
@@ -128,7 +132,7 @@ def test_handle_channel_url(
         download_format=download_format,
     )
 
-    mock_youtube_album_fetcher.get_album_ids.assert_called_once_with(
+    mock_youtube_album_fetcher.return_value.get_album_ids.assert_called_once_with(
         url, session_id=None
     )
 
@@ -170,7 +174,8 @@ def test_handle_channel_url_download_error(
     quality = "High"
     download_format = "mp4"
 
-    mock_youtube_album_fetcher.get_album_ids.return_value = album_urls
+    # Instance-level setup — matches YoutubeAlbumFetcher().get_album_ids(...)
+    mock_youtube_album_fetcher.return_value.get_album_ids.return_value = album_urls
     mock_me_tube_connector().queue_download.side_effect = ValueError
 
     with pytest.raises(RuntimeError):
@@ -183,7 +188,7 @@ def test_handle_channel_url_download_error(
             session_id=None,
         )
 
-    mock_youtube_album_fetcher.get_album_ids.assert_called_once_with(
+    mock_youtube_album_fetcher.return_value.get_album_ids.assert_called_once_with(
         url, session_id=None
     )
     mock_db_connector.add_artist.assert_called_once_with(
