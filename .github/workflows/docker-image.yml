@@ -56,48 +56,51 @@ jobs:
           path: coverage.xml
           retention-days: 7
 
-
   build-and-push:
     runs-on: ubuntu-latest
     needs: pytest-coverage
+    permissions:
+      contents: write
+      packages: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Get version tag
         id: get_version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          CURRENT_VERSION=$(grep -m 1 '^version =' pyproject.toml | cut -d '"' -f 2)
-          echo "CURRENT_VERSION=CURRENT_$VERSION" >> $GITHUB_OUTPUT
-          
-          LATEST_TAG=$(gh release list --limit 1 | awk '{print $1}' | sed 's/^v//')
-          if [ -z "$LATEST_TAG" ]; then LATEST_TAG="0.0.0"; fi
-          
-          echo "Latest tag: $LATEST_TAG"
-          IFS='.' read -ra CUR <<< "$CURRENT_VERSION"
-          IFS='.' read -ra LAT <<< "$LATEST_TAG"
-          
-          IS_NEW_MINOR=false
-          if [ "${CUR[1]}" -gt "${LAT[1]}" ] || [ "${CUR[0]}" -gt "${LAT[0]}" ]; then
-            IS_NEW_MINOR=true
+          VERSION=$(grep -m 1 '^version =' pyproject.toml | sed -E 's/^version = "([^"]+)".*/\1/')
+          LATEST_TAG=$(gh release list --limit 1 --json tagName --jq '.[0].tagName // "0.0.0"' | sed 's/^v//')
+
+          IFS='.' read -r CUR_MAJ CUR_MIN CUR_PAT <<< "$VERSION"
+          IFS='.' read -r LAT_MAJ LAT_MIN LAT_PAT <<< "$LATEST_TAG"
+          CUR_PAT=${CUR_PAT:-0}
+          LAT_PAT=${LAT_PAT:-0}
+
+          IS_NEW_RELEASE=false
+          if [ "$CUR_MAJ" -gt "$LAT_MAJ" ] || \
+             { [ "$CUR_MAJ" -eq "$LAT_MAJ" ] && [ "$CUR_MIN" -gt "$LAT_MIN" ]; } || \
+             { [ "$CUR_MAJ" -eq "$LAT_MAJ" ] && [ "$CUR_MIN" -eq "$LAT_MIN" ] && [ "$CUR_PAT" -gt "$LAT_PAT" ]; }; then
+            IS_NEW_RELEASE=true
           fi
 
-          echo "CURRENT_VERSION=$CURRENT_VERSION" >> $GITHUB_OUTPUT
-          echo "IS_NEW_MINOR=$IS_NEW_MINOR" >> $GITHUB_OUTPUT
-          echo "Current: $CURRENT_VERSION, Latest: $LATEST_TAG, Is New Minor: $IS_NEW_MINOR"
-          
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "is_new_release=$IS_NEW_RELEASE" >> "$GITHUB_OUTPUT"
+          echo "Current: $VERSION, Latest: $LATEST_TAG, Is New Release: $IS_NEW_RELEASE"
 
       - name: Build the Docker image
         run: |
           docker build . \
             --file Dockerfile \
-            --tag ghcr.io/fsdmu/musicapi:${{ steps.get_version.outputs.CURRENT_VERSION }}
+            --tag ghcr.io/fsdmu/musicapi:${{ steps.get_version.outputs.version }}
 
       - name: Log in to GitHub Container Registry
         if: >
-          github.event_name == 'push' && 
-          github.ref == 'refs/heads/main' && 
-          steps.get_version.outputs.IS_NEW_MINOR == 'true'
+          github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' &&
+          steps.get_version.outputs.is_new_release == 'true'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -106,23 +109,23 @@ jobs:
 
       - name: Push the Docker image
         if: >
-          github.event_name == 'push' && 
-          github.ref == 'refs/heads/main' && 
-          steps.get_version.outputs.IS_NEW_MINOR == 'true'
+          github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' &&
+          steps.get_version.outputs.is_new_release == 'true'
         run: |
-          docker push ghcr.io/fsdmu/musicapi:${{ steps.get_version.outputs.CURRENT_VERSION }}
-          docker tag ghcr.io/fsdmu/musicapi:${{ steps.get_version.outputs.CURRENT_VERSION }} ghcr.io/fsdmu/musicapi:latest
+          docker push ghcr.io/fsdmu/musicapi:${{ steps.get_version.outputs.version }}
+          docker tag ghcr.io/fsdmu/musicapi:${{ steps.get_version.outputs.version }} ghcr.io/fsdmu/musicapi:latest
           docker push ghcr.io/fsdmu/musicapi:latest
 
       - name: Create GitHub Release
         if: >
-          github.event_name == 'push' && 
-          github.ref == 'refs/heads/main' && 
-          steps.get_version.outputs.IS_NEW_MINOR == 'true'
+          github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' &&
+          steps.get_version.outputs.is_new_release == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ steps.get_version.outputs.CURRENT_VERSION }}
-          name: v${{ steps.get_version.outputs.CURRENT_VERSION }}
+          tag_name: v${{ steps.get_version.outputs.version }}
+          name: v${{ steps.get_version.outputs.version }}
           draft: false
           prerelease: false
           generate_release_notes: true
