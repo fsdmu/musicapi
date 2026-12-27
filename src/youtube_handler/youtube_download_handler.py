@@ -7,7 +7,10 @@ from src.database_connector import DatabaseConnector
 from src.download_handler_base import DownloadHandlerBase
 from src.logging.event_logger import log_event
 from src.youtube_handler.me_tube_connector import MeTubeConnector
-from src.youtube_handler.youtube_album_fetcher import YoutubeAlbumFetcher
+from src.youtube_handler.youtube_album_fetcher import (
+    ALBUM_PLAYLIST_URL_TEMPLATE,
+    YoutubeAlbumFetcher,
+)
 
 logger = logging.getLogger("app.yt_download_handler")
 logger.setLevel(logging.INFO)
@@ -30,6 +33,7 @@ def _log_added_album(
 
     Returns:
         A dict containing the logged information about the added album.
+
     """
     return {
         "album_url": album_url,
@@ -62,6 +66,15 @@ def _log_added_song(
         "database_song_id": database_song_id,
         "album_url": album_url,
     }
+
+
+def _normalize_album_url(album_url: str) -> str:
+    """Normalize an album playlist URL or bare playlist ID to a full URL."""
+    cleaned = album_url.strip()
+    if cleaned.startswith(("http://", "https://")):
+        return cleaned
+    playlist_id = cleaned.removeprefix("VL")
+    return ALBUM_PLAYLIST_URL_TEMPLATE.format(playlist_id=playlist_id)
 
 
 class YoutubeDownloadHandler(DownloadHandlerBase):
@@ -105,12 +118,13 @@ class YoutubeDownloadHandler(DownloadHandlerBase):
         """
         add_without_download = kwargs.get("add_without_download", False)
 
-        if "channel" in url:
+        if "channel" in url or "/@" in url or url.strip().startswith("@"):
             self._handle_channel_url(
                 url,
                 auto_download,
                 quality=quality,
                 download_format=download_format,
+                add_without_download=add_without_download,
                 session_id=session_id,
             )
         elif "playlist" in url or "watch?v=" in url:
@@ -147,12 +161,19 @@ class YoutubeDownloadHandler(DownloadHandlerBase):
                 and MeTubeConnector.
 
         """
-        album_urls = YoutubeAlbumFetcher().get_album_ids(
-            channel_url, session_id=session_id
+        fetcher = YoutubeAlbumFetcher()
+        canonical_channel_id = fetcher.resolve_channel_id(channel_url)
+        canonical_channel_url = (
+            f"https://music.youtube.com/channel/{canonical_channel_id}"
+            if canonical_channel_id.startswith("UC")
+            else channel_url
         )
 
-        self.db_connector.add_artist(channel_url, auto_download=auto_download)
-        for album_url in album_urls:
+        album_urls = fetcher.get_album_ids(channel_url, session_id=session_id)
+
+        self.db_connector.add_artist(canonical_channel_url, auto_download=auto_download)
+        for raw_album_url in album_urls:
+            album_url = _normalize_album_url(raw_album_url)
             try:
                 self.mt_connector.queue_download(
                     album_url,
@@ -161,7 +182,6 @@ class YoutubeDownloadHandler(DownloadHandlerBase):
                     add_without_download=add_without_download,
                     session_id=session_id,
                 )
-
             except Exception as e:
                 raise RuntimeError(
                     f"Error queuing download for album {album_url}: {e}"
@@ -172,19 +192,21 @@ class YoutubeDownloadHandler(DownloadHandlerBase):
             if database_album_id is None:
                 logger.warning(
                     f"Failed to add album {album_url} to database "
-                    f"for channel {channel_url}"
+                    f"for channel {canonical_channel_url}"
                 )
                 continue
 
-            actual_id = (
+            album_id = (
                 database_album_id[0]
                 if hasattr(database_album_id, "__getitem__")
                 else database_album_id
             )
-            _log_added_album(album_url, actual_id, channel_url, session_id=session_id)
+            _log_added_album(
+                album_url, album_id, canonical_channel_url, session_id=session_id
+            )
 
             songs = YoutubeAlbumFetcher.get_album_songs(
-                album_url.split("list=")[1], session_id=session_id
+                album_url, session_id=session_id
             )
             for song_url in songs:
                 database_song_id = self.db_connector.add_song(song_url)
@@ -196,12 +218,12 @@ class YoutubeDownloadHandler(DownloadHandlerBase):
                     )
                     continue
 
-                actual_id = (
+                song_id = (
                     database_song_id[0]
                     if hasattr(database_song_id, "__getitem__")
                     else database_song_id
                 )
-                _log_added_song(song_url, actual_id, album_url, session_id=session_id)
+                _log_added_song(song_url, song_id, album_url, session_id=session_id)
 
     def get_warning(self, url: str) -> str | None:
         """Get a warning message for the given URL, if applicable.
