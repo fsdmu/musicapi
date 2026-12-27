@@ -171,9 +171,7 @@ class YoutubeDownloadHandler(DownloadHandlerBase):
 
         album_urls = fetcher.get_album_ids(channel_url, session_id=session_id)
 
-        self.db_connector.add_artist(
-            canonical_channel_url, auto_download=auto_download
-        )
+        self.db_connector.add_artist(canonical_channel_url, auto_download=auto_download)
         for raw_album_url in album_urls:
             album_url = _normalize_album_url(raw_album_url)
             try:
