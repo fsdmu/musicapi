@@ -43,7 +43,48 @@ def test_download_channel_url(
     )
 
     mock_handle_channel_url.assert_called_once_with(
-        url, True, quality=quality, download_format=download_format, session_id=None
+        url,
+        True,
+        quality=quality,
+        download_format=download_format,
+        add_without_download=False,
+        session_id=None,
+    )
+    assert not mock_me_tube_connector().queue_download.called
+
+
+@pytest.mark.parametrize("quality,download_format", [("Best", "mp3"), ("High", "mp4")])
+@patch("src.youtube_handler.youtube_download_handler.DatabaseConnector")
+@patch("src.youtube_handler.youtube_download_handler.MeTubeConnector")
+@patch(
+    "src.youtube_handler.youtube_download_handler."
+    "YoutubeDownloadHandler._handle_channel_url"
+)
+def test_download_handle_url(
+    mock_handle_channel_url,
+    mock_me_tube_connector,
+    mock_db_connector,
+    quality,
+    download_format,
+):
+    """Test downloading from an @handle artist URL."""
+    handler = YoutubeDownloadHandler(db_connector=mock_db_connector)
+    url = "https://music.youtube.com/@Apsilon_21"
+
+    handler.download(
+        url,
+        auto_download=True,
+        quality=quality,
+        download_format=download_format,
+    )
+
+    mock_handle_channel_url.assert_called_once_with(
+        url,
+        True,
+        quality=quality,
+        download_format=download_format,
+        add_without_download=False,
+        session_id=None,
     )
     assert not mock_me_tube_connector().queue_download.called
 
@@ -110,18 +151,18 @@ def test_handle_channel_url(
     """Test handling a channel URL."""
     album_id = "ALBUM_ID_1"
     album_url = f"https://example.com/playlist?list={album_id}"
-    url = "https://www.example.com/channel/CHANNEL_ID"
+    channel_id = "UC1234567890abcdefghijkl"
+    url = f"https://www.example.com/channel/{channel_id}"
+    canonical_url = f"https://music.youtube.com/channel/{channel_id}"
     album_urls = [album_url]
     quality = "High"
     download_format = "mp4"
     song_url = "https://example.com/song1"
     album_songs = [song_url]
 
-    # Code calls YoutubeAlbumFetcher().get_album_ids(...) — instance method,
-    # so the mock lives on the returned instance, not the class itself.
-    mock_youtube_album_fetcher.return_value.get_album_ids.return_value = album_urls
-    # Code calls YoutubeAlbumFetcher.get_album_songs(...) — static method,
-    # so the mock lives on the class itself.
+    fetcher_instance = mock_youtube_album_fetcher.return_value
+    fetcher_instance.resolve_channel_id.return_value = channel_id
+    fetcher_instance.get_album_ids.return_value = album_urls
     mock_youtube_album_fetcher.get_album_songs.return_value = album_songs
 
     handler = YoutubeDownloadHandler(db_connector=mock_db_connector)
@@ -132,12 +173,11 @@ def test_handle_channel_url(
         download_format=download_format,
     )
 
-    mock_youtube_album_fetcher.return_value.get_album_ids.assert_called_once_with(
-        url, session_id=None
-    )
+    fetcher_instance.resolve_channel_id.assert_called_once_with(url)
+    fetcher_instance.get_album_ids.assert_called_once_with(url, session_id=None)
 
     mock_db_connector.add_artist.assert_called_once_with(
-        url, auto_download=auto_download
+        canonical_url, auto_download=auto_download
     )
 
     mock_me_tube_connector().queue_download.assert_called_once_with(
@@ -151,7 +191,7 @@ def test_handle_channel_url(
     mock_db_connector.add_album.assert_called_once_with(album_url)
 
     mock_youtube_album_fetcher.get_album_songs.assert_called_once_with(
-        album_id, session_id=None
+        album_url, session_id=None
     )
     mock_db_connector.add_song.assert_called_once_with(song_url)
 
@@ -169,13 +209,16 @@ def test_handle_channel_url_download_error(
     """Test handling of a channel URL with an occurring download exception."""
     album_id = "ALBUM_ID_1"
     album_url = f"https://example.com/playlist?list={album_id}"
-    url = "https://www.example.com/channel/CHANNEL_ID"
+    channel_id = "UC1234567890abcdefghijkl"
+    url = f"https://www.example.com/channel/{channel_id}"
+    canonical_url = f"https://music.youtube.com/channel/{channel_id}"
     album_urls = [album_url]
     quality = "High"
     download_format = "mp4"
 
-    # Instance-level setup — matches YoutubeAlbumFetcher().get_album_ids(...)
-    mock_youtube_album_fetcher.return_value.get_album_ids.return_value = album_urls
+    fetcher_instance = mock_youtube_album_fetcher.return_value
+    fetcher_instance.resolve_channel_id.return_value = channel_id
+    fetcher_instance.get_album_ids.return_value = album_urls
     mock_me_tube_connector().queue_download.side_effect = ValueError
 
     with pytest.raises(RuntimeError):
@@ -188,11 +231,9 @@ def test_handle_channel_url_download_error(
             session_id=None,
         )
 
-    mock_youtube_album_fetcher.return_value.get_album_ids.assert_called_once_with(
-        url, session_id=None
-    )
+    fetcher_instance.get_album_ids.assert_called_once_with(url, session_id=None)
     mock_db_connector.add_artist.assert_called_once_with(
-        url, auto_download=auto_download
+        canonical_url, auto_download=auto_download
     )
 
     assert not mock_db_connector.add_album.called

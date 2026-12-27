@@ -1,9 +1,11 @@
 """Fetch album and song URLs for YouTube Music artist channels."""
 
 import logging
+import re
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+import requests
 from ytmusicapi import YTMusic
 
 logger = logging.getLogger("app.youtube_album_fetcher")
@@ -20,11 +22,18 @@ SONG_URL_TEMPLATE = "https://music.youtube.com/watch?v={video_id}"
 # nowhere else; `albums` and `singles` are the standard sections.
 RELEASE_SECTIONS = ("albums", "singles", "shows")
 
+_CHANNEL_ID_RE = re.compile(r"\b(UC[a-zA-Z0-9_-]{22})\b")
+_CANONICAL_CHANNEL_RE = re.compile(
+    r"https?://(?:www\.|music\.)?youtube\.com/channel/(UC[a-zA-Z0-9_-]{22})"
+)
+_EXTERNAL_ID_RE = re.compile(r'"externalId"\s*:\s*"(UC[a-zA-Z0-9_-]{22})"')
+
 # Shared unauthenticated YTMusic client for class-level helpers.
 _shared_ytmusic: YTMusic | None = None
 
 
 def _get_shared_ytmusic() -> YTMusic:
+    """Return a lazily initialized shared YTMusic client with timeout."""
     global _shared_ytmusic
     if _shared_ytmusic is None:
         _shared_ytmusic = YTMusic()
@@ -40,6 +49,7 @@ class YoutubeAlbumFetcher:
         self.ytmusic = ytmusic or YTMusic()
         self._attach_timeout(self.ytmusic)
         self._playlist_id_cache: dict[str, str | None] = {}
+        self._handle_cache: dict[str, str] = {}
 
     @staticmethod
     def _attach_timeout(yt: YTMusic, timeout: float = 15.0) -> None:
@@ -64,6 +74,28 @@ class YoutubeAlbumFetcher:
     # ------------------------------------------------------------------ #
     # Public API
     # ------------------------------------------------------------------ #
+    def resolve_channel_id(self, channel_or_handle: str) -> str:
+        """Resolve a channel ID, /channel/UC... URL, or @handle to a channel ID."""
+        cleaned = self._sanitize_channel_id(channel_or_handle)
+        if cleaned.startswith("UC") and "/" not in cleaned:
+            return cleaned
+
+        handle = self._extract_handle(channel_or_handle)
+        if not handle:
+            return cleaned
+
+        cached = self._handle_cache.get(handle)
+        if cached:
+            return cached
+
+        resolved = self._resolve_handle_channel_id(handle)
+        if resolved:
+            self._handle_cache[handle] = resolved
+            logger.info(f"[handle] Resolved {handle} -> {resolved}")
+            return resolved
+
+        return cleaned
+
     def get_album_ids(
         self, channel_id: str, session_id: str | None = None
     ) -> list[str]:
@@ -121,7 +153,10 @@ class YoutubeAlbumFetcher:
 
         try:
             if playlist_id:
-                album_data = ytmusic.get_playlist(playlist_id, limit=None) or {}
+                album_data = (
+                    ytmusic.get_playlist(playlist_id.removeprefix("VL"), limit=None)
+                    or {}
+                )
             elif browse_id:
                 album_data = ytmusic.get_album(browse_id) or {}
             else:
@@ -157,7 +192,13 @@ class YoutubeAlbumFetcher:
         if not url:
             return None, None
 
-        parsed = urlparse(url)
+        cleaned = url.strip()
+        if cleaned.startswith(("OLAK5uy_", "VLOLAK5uy_")):
+            return cleaned.removeprefix("VL"), None
+        if cleaned.startswith("MPREb_"):
+            return None, cleaned
+
+        parsed = urlparse(cleaned)
         query = parse_qs(parsed.query)
         playlist_values = query.get("list") or []
         playlist_id = playlist_values[0] if playlist_values else None
@@ -170,15 +211,57 @@ class YoutubeAlbumFetcher:
         return playlist_id, browse_id
 
     @staticmethod
-    def _sanitize_channel_id(raw: str) -> str:
-        """Extract a bare channel ID from either a URL or a raw ID."""
+    def _extract_handle(raw: str) -> str | None:
+        """Return '@handle' if input is a handle or /@handle URL, else None."""
+        value = raw.strip()
+        if not value:
+            return None
+        if value.startswith("@"):
+            return value.split("/", 1)[0]
+        parsed = urlparse(value)
+        path = parsed.path.lstrip("/")
+        if path.startswith("@"):
+            return path.split("/", 1)[0]
+        return None
+
+    @staticmethod
+    def _resolve_handle_channel_id(handle: str, timeout: float = 10.0) -> str | None:
+        """Resolve a YouTube / YT Music @handle to a canonical UC... channel ID."""
+        headers = {"User-Agent": "Mozilla/5.0"}
+        candidates = (
+            f"https://music.youtube.com/{handle}",
+            f"https://www.youtube.com/{handle}",
+        )
+        for url in candidates:
+            try:
+                resp = requests.get(
+                    url,
+                    headers=headers,
+                    timeout=timeout,
+                    allow_redirects=True,
+                )
+                if not resp.ok:
+                    continue
+                if match := _CHANNEL_ID_RE.search(resp.url):
+                    return match.group(1)
+                if match := _CANONICAL_CHANNEL_RE.search(resp.text):
+                    return match.group(1)
+                if match := _EXTERNAL_ID_RE.search(resp.text):
+                    return match.group(1)
+            except requests.RequestException:
+                continue
+        return None
+
+    @classmethod
+    def _sanitize_channel_id(cls, raw: str) -> str:
+        """Extract or resolve a channel ID from a URL, @handle, or raw ID."""
         if not raw:
             return ""
-        raw = raw.strip()
-        if raw.startswith("UC") and "/" not in raw:
-            return raw
+        cleaned = raw.strip()
+        if cleaned.startswith("UC") and "/" not in cleaned:
+            return cleaned
         try:
-            parsed = urlparse(raw)
+            parsed = urlparse(cleaned)
             path = parsed.path.rstrip("/")
             if path:
                 last = path.split("/")[-1]
@@ -186,7 +269,14 @@ class YoutubeAlbumFetcher:
                     return last
         except Exception:
             pass
-        return raw
+
+        handle = cls._extract_handle(cleaned)
+        if handle:
+            resolved = cls._resolve_handle_channel_id(handle)
+            if resolved:
+                return resolved
+
+        return cleaned
 
     @staticmethod
     def _album_key(entry: dict[str, Any]) -> str | None:
@@ -201,16 +291,8 @@ class YoutubeAlbumFetcher:
         )
 
     def _get_albums(self, channel_id: str) -> list[dict[str, Any]]:
-        """Fetch albums via manual InnerTube pagination plus fallbacks.
-
-        Iterates every release section (`albums`, `singles`, `shows`) that
-        exposes a `params` token and calls `get_artist_albums` with it, then
-        merges with a search-based fallback and the inline previews.
-
-        This bypasses the `musicShelfRenderer` parsing bug in ytmusicapi and
-        retrieves the full discography, not just the first inline preview.
-        """
-        channel_id = self._sanitize_channel_id(channel_id)
+        """Fetch albums via manual InnerTube pagination plus fallbacks."""
+        channel_id = self.resolve_channel_id(channel_id)
 
         artist_name = ""
         artist_details: dict[str, Any] = {}
@@ -274,13 +356,7 @@ class YoutubeAlbumFetcher:
     def _get_albums_via_pagination(
         self, channel_id: str, artist_details: dict[str, Any]
     ) -> list[dict[str, Any]]:
-        """Walk every release section, inline preview plus pagination.
-
-        Always includes the inline preview (what YouTube currently shows on
-        the artist page); additionally paginates when the section exposes a
-        `params` token and `get_artist_albums` accepts it. Callers dedupe,
-        so overlapping preview/paginated entries are harmless.
-        """
+        """Walk every release section, inline preview plus pagination."""
         collected: list[dict[str, Any]] = []
 
         for section_key in RELEASE_SECTIONS:
@@ -331,16 +407,7 @@ class YoutubeAlbumFetcher:
     def _get_albums_via_search(
         self, channel_id: str, artist_name: str
     ) -> list[dict[str, Any]]:
-        """Fallback: search YT Music for the artist's albums.
-
-        Uses the PRIMARY credited artist of each result as the signal for
-        "is this really our artist?". Compilations (primary = 'Various
-        Artists') and feature-only credits (primary = some other artist) are
-        excluded, and when the remaining primary names are diverse the search
-        is rejected as ambiguous. This distinguishes distinctive names
-        (Kraftklub: one primary) from common names (Tarek: many Tareks)
-        without hard-coding name lists.
-        """
+        """Fallback: search YT Music for the artist's albums."""
         if len(artist_name.strip()) < 3:
             logger.info(
                 f"[search] skipped for {artist_name!r} "
@@ -441,20 +508,18 @@ class YoutubeAlbumFetcher:
         return collected
 
     def _album_playlist_url(self, album: dict[str, Any]) -> str | None:
-        """Return a downloadable playlist URL for a ytmusicapi album entry.
-
-        Caches ``browseId -> audioPlaylistId`` so a repeated album from
-        multiple strategies never triggers a second network call. Failures
-        are cached as ``None`` so a broken album is not retried on the next
-        merge pass.
-        """
+        """Return a downloadable playlist URL for a ytmusicapi album entry."""
         if not isinstance(album, dict):
             return None
 
         # Fast path — playlist ID already present.
         playlist_id = album.get("playlistId") or album.get("audioPlaylistId")
-        if isinstance(playlist_id, str) and playlist_id.startswith("OLAK5uy_"):
-            return ALBUM_PLAYLIST_URL_TEMPLATE.format(playlist_id=playlist_id)
+        if isinstance(playlist_id, str) and playlist_id.startswith(
+            ("OLAK5uy_", "VLOLAK5uy_")
+        ):
+            return ALBUM_PLAYLIST_URL_TEMPLATE.format(
+                playlist_id=playlist_id.removeprefix("VL")
+            )
 
         browse_id = album.get("browseId")
         if not isinstance(browse_id, str) or not browse_id:
@@ -485,6 +550,7 @@ class YoutubeAlbumFetcher:
             self._playlist_id_cache[browse_id] = None
             return None
 
-        self._playlist_id_cache[browse_id] = audio_playlist_id
-        logger.info(f"[resolve] {browse_id} -> {audio_playlist_id}")
-        return ALBUM_PLAYLIST_URL_TEMPLATE.format(playlist_id=audio_playlist_id)
+        clean_playlist_id = str(audio_playlist_id).removeprefix("VL")
+        self._playlist_id_cache[browse_id] = clean_playlist_id
+        logger.info(f"[resolve] {browse_id} -> {clean_playlist_id}")
+        return ALBUM_PLAYLIST_URL_TEMPLATE.format(playlist_id=clean_playlist_id)

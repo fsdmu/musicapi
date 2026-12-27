@@ -1,12 +1,12 @@
 """Smoke tests for YoutubeAlbumFetcher after the InnerTube refactor."""
 
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from src.youtube_handler.youtube_album_fetcher import YoutubeAlbumFetcher
 
-# --- _parse_album_url: the four input forms ---
+# --- _parse_album_url: the four input forms + bare IDs ---
 
 
 def test_parse_playlist_url():
@@ -27,6 +27,15 @@ def test_parse_browse_url():
     assert bid == "MPREb_xyz"
 
 
+def test_parse_bare_playlist_id():
+    """Parse a bare OLAK5uy_ or VLOLAK5uy_ ID into a playlist ID."""
+    assert YoutubeAlbumFetcher._parse_album_url("OLAK5uy_abc") == ("OLAK5uy_abc", None)
+    assert YoutubeAlbumFetcher._parse_album_url("VLOLAK5uy_abc") == (
+        "OLAK5uy_abc",
+        None,
+    )
+
+
 def test_parse_empty_url():
     """Return a pair of Nones for an empty URL."""
     assert YoutubeAlbumFetcher._parse_album_url("") == (None, None)
@@ -40,7 +49,7 @@ def test_parse_url_without_ids():
     )
 
 
-# --- _sanitize_channel_id ---
+# --- _sanitize_channel_id / resolve_channel_id ---
 
 
 def test_sanitize_bare_channel_id():
@@ -65,6 +74,24 @@ def test_sanitize_empty():
     assert YoutubeAlbumFetcher._sanitize_channel_id("") == ""
 
 
+def test_resolve_handle_url_to_channel_id():
+    """Resolve an @handle URL to its canonical UC... channel ID."""
+    channel_id = "UC1234567890abcdefghijkl"
+    mock_resp = MagicMock()
+    mock_resp.ok = True
+    mock_resp.url = f"https://music.youtube.com/channel/{channel_id}"
+    mock_resp.text = ""
+
+    with patch(
+        "src.youtube_handler.youtube_album_fetcher.requests.get",
+        return_value=mock_resp,
+    ):
+        fetcher = YoutubeAlbumFetcher(ytmusic=MagicMock())
+        resolved = fetcher.resolve_channel_id("https://music.youtube.com/@Apsilon_21")
+
+    assert resolved == channel_id
+
+
 # --- get_album_ids / get_album_songs with mocked YTMusic ---
 
 
@@ -72,7 +99,8 @@ def test_get_album_ids_empty_results():
     """Return an empty list when YTMusic yields no albums."""
     yt = MagicMock()
     yt.get_artist.return_value = {"name": "Test"}
-    assert yt.get_artist.return_value["name"] == "Test"
+    fetcher = YoutubeAlbumFetcher(ytmusic=yt)
+    assert fetcher.get_album_ids("UC1234567890abcdefghijkl") == []
 
 
 def test_get_album_songs_unsupported_url():
