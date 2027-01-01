@@ -31,7 +31,8 @@ def main():
             resolved_id = fetcher.resolve_channel_id(artist_url)
             if not _CHANNEL_ID_RE.fullmatch(resolved_id):
                 logger.warning(
-                    f"Skipping artist {artist_url}: could not resolve to a UC channel ID "
+                    f"Skipping artist {artist_url}: "
+                    f"could not resolve to a UC channel ID "
                     f"(got {resolved_id!r})"
                 )
                 continue
