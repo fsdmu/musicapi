@@ -79,7 +79,7 @@ class YoutubeAlbumFetcher:
     def resolve_channel_id(self, channel_or_handle: str) -> str:
         """Resolve a channel ID, /channel/UC... URL, or @handle to a channel ID."""
         cleaned = self._sanitize_channel_id(channel_or_handle)
-        if cleaned.startswith("UC") and "/" not in cleaned:
+        if _CHANNEL_ID_RE.fullmatch(cleaned):
             return cleaned
 
         handle = self._extract_handle(channel_or_handle)
@@ -87,8 +87,7 @@ class YoutubeAlbumFetcher:
             return cleaned
 
         handle_key = handle.casefold()
-        cached = self._handle_cache.get(handle_key)
-        if cached:
+        if cached := self._handle_cache.get(handle_key):
             return cached
 
         resolved = self._resolve_handle_channel_id(handle)
@@ -296,7 +295,7 @@ class YoutubeAlbumFetcher:
 
     @classmethod
     def _sanitize_channel_id(cls, raw: str) -> str:
-        """Extract or resolve a channel ID from a URL, @handle, or raw ID."""
+        """Extract a channel ID from a URL or raw ID without network calls."""
         if not raw:
             return ""
         cleaned = raw.strip()
@@ -311,13 +310,6 @@ class YoutubeAlbumFetcher:
                     return last
         except Exception:
             pass
-
-        handle = cls._extract_handle(cleaned)
-        if handle:
-            resolved = cls._resolve_handle_channel_id(handle)
-            if resolved:
-                return resolved
-
         return cleaned
 
     @staticmethod

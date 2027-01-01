@@ -103,7 +103,7 @@ def test_resolve_handle_via_search_fallback_and_cache():
     with patch(
         "src.youtube_handler.youtube_album_fetcher.requests.get",
         return_value=MagicMock(ok=False, url="", text=""),
-    ):
+    ) as mock_get:
         fetcher = YoutubeAlbumFetcher(ytmusic=yt)
         resolved = fetcher.resolve_channel_id(
             "https://music.youtube.com/@FallingInReverse"
@@ -114,6 +114,7 @@ def test_resolve_handle_via_search_fallback_and_cache():
 
     assert resolved == channel_id
     assert cached == channel_id
+    assert mock_get.call_count == 2
     assert yt.search.call_count == 1
 
 
