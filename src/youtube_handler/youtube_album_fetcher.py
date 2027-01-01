@@ -26,7 +26,9 @@ _CHANNEL_ID_RE = re.compile(r"\b(UC[a-zA-Z0-9_-]{22})\b")
 _CANONICAL_CHANNEL_RE = re.compile(
     r"https?://(?:www\.|music\.)?youtube\.com/channel/(UC[a-zA-Z0-9_-]{22})"
 )
-_EXTERNAL_ID_RE = re.compile(r'"(?:externalId|channelId|browseId)"\s*:\s*"(UC[a-zA-Z0-9_-]{22})"')
+_EXTERNAL_ID_RE = re.compile(
+    r'"(?:externalId|channelId|browseId)"\s*:\s*"(UC[a-zA-Z0-9_-]{22})"'
+)
 
 # Shared unauthenticated YTMusic client for class-level helpers.
 _shared_ytmusic: YTMusic | None = None
