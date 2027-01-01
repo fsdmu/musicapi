@@ -174,9 +174,7 @@ def test_handle_channel_url(
     )
 
     fetcher_instance.resolve_channel_id.assert_called_once_with(url)
-    fetcher_instance.get_album_ids.assert_called_once_with(
-        channel_id, session_id=None
-    )
+    fetcher_instance.get_album_ids.assert_called_once_with(channel_id, session_id=None)
 
     mock_db_connector.add_artist.assert_called_once_with(
         canonical_url, auto_download=auto_download
@@ -225,9 +223,7 @@ def test_handle_channel_url_strips_query_params(
     )
 
     fetcher_instance.resolve_channel_id.assert_called_once_with(clean_url)
-    fetcher_instance.get_album_ids.assert_called_once_with(
-        channel_id, session_id=None
-    )
+    fetcher_instance.get_album_ids.assert_called_once_with(channel_id, session_id=None)
     mock_db_connector.add_artist.assert_called_once_with(
         canonical_url, auto_download=True
     )
@@ -269,9 +265,7 @@ def test_handle_channel_url_download_error(
             session_id=None,
         )
 
-    fetcher_instance.get_album_ids.assert_called_once_with(
-        channel_id, session_id=None
-    )
+    fetcher_instance.get_album_ids.assert_called_once_with(channel_id, session_id=None)
     mock_db_connector.add_artist.assert_called_once_with(
         canonical_url, auto_download=auto_download
     )

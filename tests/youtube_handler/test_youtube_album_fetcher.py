@@ -105,8 +105,12 @@ def test_resolve_handle_via_search_fallback_and_cache():
         return_value=MagicMock(ok=False, url="", text=""),
     ):
         fetcher = YoutubeAlbumFetcher(ytmusic=yt)
-        resolved = fetcher.resolve_channel_id("https://music.youtube.com/@FallingInReverse")
-        cached = fetcher.resolve_channel_id("https://music.youtube.com/@fallinginreverse")
+        resolved = fetcher.resolve_channel_id(
+            "https://music.youtube.com/@FallingInReverse"
+        )
+        cached = fetcher.resolve_channel_id(
+            "https://music.youtube.com/@fallinginreverse"
+        )
 
     assert resolved == channel_id
     assert cached == channel_id

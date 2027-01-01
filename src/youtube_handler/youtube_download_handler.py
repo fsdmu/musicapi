@@ -121,7 +121,7 @@ class YoutubeDownloadHandler(DownloadHandlerBase):
         fetcher = YoutubeAlbumFetcher()
         canonical_channel_id = fetcher.resolve_channel_id(clean_channel_url)
         has_uc_id = canonical_channel_id.startswith("UC") and (
-                "/" not in canonical_channel_id
+            "/" not in canonical_channel_id
         )
         canonical_channel_url = (
             f"https://music.youtube.com/channel/{canonical_channel_id}"
