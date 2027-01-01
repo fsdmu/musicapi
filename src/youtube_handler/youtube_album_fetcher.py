@@ -79,7 +79,7 @@ class YoutubeAlbumFetcher:
     def resolve_channel_id(self, channel_or_handle: str) -> str:
         """Resolve a channel ID, /channel/UC... URL, or @handle to a channel ID."""
         cleaned = self._sanitize_channel_id(channel_or_handle)
-        if cleaned.startswith("UC") and "/" not in cleaned:
+        if _CHANNEL_ID_RE.fullmatch(cleaned):
             return cleaned
 
         handle = self._extract_handle(channel_or_handle)
@@ -87,8 +87,7 @@ class YoutubeAlbumFetcher:
             return cleaned
 
         handle_key = handle.casefold()
-        cached = self._handle_cache.get(handle_key)
-        if cached:
+        if cached := self._handle_cache.get(handle_key):
             return cached
 
         resolved = self._resolve_handle_channel_id(handle)
@@ -220,6 +219,7 @@ class YoutubeAlbumFetcher:
     def _resolve_handle_channel_id(handle: str, timeout: float = 10.0) -> str | None:
         """Resolve a YouTube / YT Music @handle to a canonical UC... channel ID."""
         headers = {"User-Agent": "Mozilla/5.0"}
+        cookies = {"CONSENT": "PENDING+987"}
         candidates = (
             f"https://music.youtube.com/{handle}",
             f"https://www.youtube.com/{handle}",
@@ -229,10 +229,13 @@ class YoutubeAlbumFetcher:
                 resp = requests.get(
                     url,
                     headers=headers,
+                    cookies=cookies,
                     timeout=timeout,
                     allow_redirects=True,
                 )
-                if not resp.ok:
+                parsed_url = urlparse(resp.url or "")
+                host = (parsed_url.hostname or "").lower()
+                if not resp.ok or host == "consent.youtube.com":
                     continue
                 if match := _CHANNEL_ID_RE.search(resp.url):
                     return match.group(1)
@@ -248,27 +251,51 @@ class YoutubeAlbumFetcher:
         """Fallback: resolve an @handle via YTMusic artist search."""
         raw_name = handle.lstrip("@").replace("_", " ").replace("-", " ")
         spaced = re.sub(r"(?<!^)(?=[A-Z])", " ", raw_name).strip()
-        queries = [q for q in (spaced, raw_name) if len(q) >= 2]
+        no_official = re.sub(r"\bofficial\b", "", spaced, flags=re.IGNORECASE).strip()
+
+        queries: list[str] = []
+        for q in (no_official, spaced, raw_name):
+            if len(q) >= 2 and q.casefold() not in {x.casefold() for x in queries}:
+                queries.append(q)
+
         target_compact = re.sub(r"[^a-z0-9]", "", handle.casefold())
+        target_no_official = re.sub(r"official$", "", target_compact)
+        tokens = [
+            t for t in re.split(r"[^a-z0-9]+", no_official.casefold()) if len(t) >= 3
+        ]
 
         for query in queries:
             try:
                 results = self.ytmusic.search(query, filter="artists", limit=5) or []
             except Exception:
                 continue
+
+            fallback_uc: str | None = None
             for item in results:
-                browse_id = item.get("browseId") or ""
+                browse_id = item.get("browseId") or item.get("channelId") or ""
                 if not _CHANNEL_ID_RE.fullmatch(browse_id):
                     continue
+                if fallback_uc is None:
+                    fallback_uc = browse_id
+
                 artist_name = item.get("artist") or item.get("name") or ""
                 name_compact = re.sub(r"[^a-z0-9]", "", artist_name.casefold())
-                if name_compact == target_compact or target_compact in name_compact:
+                if (
+                    name_compact == target_compact
+                    or (target_no_official and name_compact == target_no_official)
+                    or (target_no_official and target_no_official in name_compact)
+                    or (name_compact and target_compact.startswith(name_compact))
+                    or any(tok in name_compact for tok in tokens)
+                ):
                     return browse_id
+
+            if fallback_uc:
+                return fallback_uc
         return None
 
     @classmethod
     def _sanitize_channel_id(cls, raw: str) -> str:
-        """Extract or resolve a channel ID from a URL, @handle, or raw ID."""
+        """Extract a channel ID from a URL or raw ID without network calls."""
         if not raw:
             return ""
         cleaned = raw.strip()
@@ -283,13 +310,6 @@ class YoutubeAlbumFetcher:
                     return last
         except Exception:
             pass
-
-        handle = cls._extract_handle(cleaned)
-        if handle:
-            resolved = cls._resolve_handle_channel_id(handle)
-            if resolved:
-                return resolved
-
         return cleaned
 
     @staticmethod
@@ -310,13 +330,18 @@ class YoutubeAlbumFetcher:
 
         artist_name = ""
         artist_details: dict[str, Any] = {}
-        try:
-            artist_details = self.ytmusic.get_artist(channel_id) or {}
-            artist_name = artist_details.get("name") or ""
-        except Exception as e:
+        if _CHANNEL_ID_RE.fullmatch(channel_id):
+            try:
+                artist_details = self.ytmusic.get_artist(channel_id) or {}
+                artist_name = artist_details.get("name") or ""
+            except Exception as e:
+                logger.warning(
+                    f"get_artist failed for {channel_id}: "
+                    f"{type(e).__name__}: {str(e).splitlines()[0][:200]}"
+                )
+        else:
             logger.warning(
-                f"get_artist failed for {channel_id}: "
-                f"{type(e).__name__}: {str(e).splitlines()[0][:200]}"
+                f"Skipping get_artist for non-UC channel identifier: {channel_id!r}"
             )
 
         logger.info(
