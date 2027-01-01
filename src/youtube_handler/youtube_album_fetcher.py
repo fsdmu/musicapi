@@ -76,30 +76,35 @@ class YoutubeAlbumFetcher:
     # ------------------------------------------------------------------ #
     # Public API
     # ------------------------------------------------------------------ #
-    def resolve_channel_id(self, channel_or_handle: str) -> str:
-        """Resolve a channel ID, /channel/UC... URL, or @handle to a channel ID."""
-        cleaned = self._sanitize_channel_id(channel_or_handle)
-        if cleaned.startswith("UC") and "/" not in cleaned:
-            return cleaned
-
-        handle = self._extract_handle(channel_or_handle)
-        if not handle:
-            return cleaned
-
-        handle_key = handle.casefold()
-        cached = self._handle_cache.get(handle_key)
-        if cached:
-            return cached
-
-        resolved = self._resolve_handle_channel_id(handle)
-        if not resolved:
-            resolved = self._resolve_handle_via_search(handle)
-        if resolved:
-            self._handle_cache[handle_key] = resolved
-            logger.info(f"[handle] Resolved {handle} -> {resolved}")
-            return resolved
-
-        return cleaned
+    @staticmethod
+    def _resolve_handle_channel_id(handle: str, timeout: float = 10.0) -> str | None:
+        """Resolve a YouTube / YT Music @handle to a canonical UC... channel ID."""
+        headers = {"User-Agent": "Mozilla/5.0"}
+        cookies = {"CONSENT": "PENDING+987"}
+        candidates = (
+            f"https://music.youtube.com/{handle}",
+            f"https://www.youtube.com/{handle}",
+        )
+        for url in candidates:
+            try:
+                resp = requests.get(
+                    url,
+                    headers=headers,
+                    cookies=cookies,
+                    timeout=timeout,
+                    allow_redirects=True,
+                )
+                if not resp.ok or "consent.youtube.com" in resp.url:
+                    continue
+                if match := _CHANNEL_ID_RE.search(resp.url):
+                    return match.group(1)
+                if match := _CANONICAL_CHANNEL_RE.search(resp.text):
+                    return match.group(1)
+                if match := _EXTERNAL_ID_RE.search(resp.text):
+                    return match.group(1)
+            except requests.RequestException:
+                continue
+        return None
 
     def get_album_ids(
         self, channel_id: str, session_id: str | None = None
@@ -248,22 +253,44 @@ class YoutubeAlbumFetcher:
         """Fallback: resolve an @handle via YTMusic artist search."""
         raw_name = handle.lstrip("@").replace("_", " ").replace("-", " ")
         spaced = re.sub(r"(?<!^)(?=[A-Z])", " ", raw_name).strip()
-        queries = [q for q in (spaced, raw_name) if len(q) >= 2]
+        no_official = re.sub(r"\bofficial\b", "", spaced, flags=re.IGNORECASE).strip()
+
+        queries: list[str] = []
+        for q in (no_official, spaced, raw_name):
+            if len(q) >= 2 and q.casefold() not in {x.casefold() for x in queries}:
+                queries.append(q)
+
         target_compact = re.sub(r"[^a-z0-9]", "", handle.casefold())
+        target_no_official = re.sub(r"official$", "", target_compact)
+        tokens = [t for t in re.split(r"[^a-z0-9]+", no_official.casefold()) if len(t) >= 3]
 
         for query in queries:
             try:
                 results = self.ytmusic.search(query, filter="artists", limit=5) or []
             except Exception:
                 continue
+
+            fallback_uc: str | None = None
             for item in results:
-                browse_id = item.get("browseId") or ""
+                browse_id = item.get("browseId") or item.get("channelId") or ""
                 if not _CHANNEL_ID_RE.fullmatch(browse_id):
                     continue
+                if fallback_uc is None:
+                    fallback_uc = browse_id
+
                 artist_name = item.get("artist") or item.get("name") or ""
                 name_compact = re.sub(r"[^a-z0-9]", "", artist_name.casefold())
-                if name_compact == target_compact or target_compact in name_compact:
+                if (
+                    name_compact == target_compact
+                    or (target_no_official and name_compact == target_no_official)
+                    or (target_no_official and target_no_official in name_compact)
+                    or (name_compact and target_compact.startswith(name_compact))
+                    or any(tok in name_compact for tok in tokens)
+                ):
                     return browse_id
+
+            if fallback_uc:
+                return fallback_uc
         return None
 
     @classmethod

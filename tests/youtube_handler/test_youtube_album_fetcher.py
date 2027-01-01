@@ -143,3 +143,32 @@ def test_search_short_name_skipped():
     fetcher = YoutubeAlbumFetcher(ytmusic=yt)
     assert fetcher._get_albums_via_search("UC1234", "NF") == []
     yt.search.assert_not_called()
+
+
+def test_resolve_handle_consent_redirect_falls_back_to_search():
+    """Fall back to YTMusic artist search when HTML requests redirect to consent."""
+    channel_id = "UCXVEAxcQ_B17zRsFXYSjQDg"
+    yt = MagicMock()
+    yt.search.return_value = [
+        {"browseId": channel_id, "artist": "BSK"},
+        {"browseId": "UCcjSaC3ScSPYlRFQRR_FWCQ", "artist": "BSK"},
+    ]
+
+    consent_resp = MagicMock(
+        ok=True,
+        url="https://consent.youtube.com/ml?continue=https://www.youtube.com/@bsk_punk",
+        text="",
+    )
+
+    with patch(
+        "src.youtube_handler.youtube_album_fetcher.requests.get",
+        return_value=consent_resp,
+    ) as mock_get:
+        fetcher = YoutubeAlbumFetcher(ytmusic=yt)
+        resolved = fetcher.resolve_channel_id("https://music.youtube.com/@bsk_punk")
+        cached = fetcher.resolve_channel_id("https://music.youtube.com/@BSK_PUNK")
+
+    assert resolved == channel_id
+    assert cached == channel_id
+    assert mock_get.call_count == 2
+    assert yt.search.call_count == 1
