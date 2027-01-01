@@ -233,7 +233,9 @@ class YoutubeAlbumFetcher:
                     timeout=timeout,
                     allow_redirects=True,
                 )
-                if not resp.ok or "consent.youtube.com" in resp.url:
+                parsed_url = urlparse(resp.url or "")
+                host = (parsed_url.hostname or "").lower()
+                if not resp.ok or host == "consent.youtube.com":
                     continue
                 if match := _CHANNEL_ID_RE.search(resp.url):
                     return match.group(1)
@@ -259,9 +261,7 @@ class YoutubeAlbumFetcher:
         target_compact = re.sub(r"[^a-z0-9]", "", handle.casefold())
         target_no_official = re.sub(r"official$", "", target_compact)
         tokens = [
-            t
-            for t in re.split(r"[^a-z0-9]+", no_official.casefold())
-            if len(t) >= 3
+            t for t in re.split(r"[^a-z0-9]+", no_official.casefold()) if len(t) >= 3
         ]
 
         for query in queries:
