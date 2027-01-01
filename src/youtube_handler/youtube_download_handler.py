@@ -1,6 +1,7 @@
 """Handler for downloading music from YouTube."""
 
 import logging
+from urllib.parse import urlparse
 
 import src.logging_config  # noqa: F401
 from src.database_connector import DatabaseConnector
@@ -23,18 +24,7 @@ def _log_added_album(
     channel_url: str,
     session_id: str | None = None,
 ) -> dict[str, str | int]:
-    """Log the addition of an album to the database.
-
-    Args:
-        album_url: The URL of the album that was added.
-        database_album_id: The ID of the album in the database.
-        channel_url: The URL of the channel the album belongs to.
-        session_id: Optional session ID to attach to the logged event.
-
-    Returns:
-        A dict containing the logged information about the added album.
-
-    """
+    """Log the addition of an album to the database."""
     return {
         "album_url": album_url,
         "database_album_id": database_album_id,
@@ -49,18 +39,7 @@ def _log_added_song(
     album_url: str | None,
     session_id: str | None = None,
 ) -> dict[str, str | int | None]:
-    """Log the addition of a song to the database.
-
-    Args:
-        song_url: The URL of the song that was added.
-        database_song_id: The ID of the song in the database.
-        album_url: The URL of the album the song belongs to, if applicable.
-        session_id: Optional session ID to attach to the logged event.
-
-    Returns:
-        A dict containing the logged information about the added song.
-
-    """
+    """Log the addition of a song to the database."""
     return {
         "song_url": song_url,
         "database_song_id": database_song_id,
@@ -77,16 +56,20 @@ def _normalize_album_url(album_url: str) -> str:
     return ALBUM_PLAYLIST_URL_TEMPLATE.format(playlist_id=playlist_id)
 
 
+def _strip_query_params(url: str) -> str:
+    """Strip tracking query parameters from a URL while preserving path."""
+    cleaned = url.strip()
+    if not cleaned.startswith(("http://", "https://")):
+        return cleaned
+    parsed = urlparse(cleaned)
+    return f"{parsed.scheme}://{parsed.netloc}{parsed.path}".rstrip("/")
+
+
 class YoutubeDownloadHandler(DownloadHandlerBase):
     """Handler for downloading music from YouTube."""
 
     def __init__(self, db_connector: DatabaseConnector) -> None:
-        """Initialize YoutubeDownloadHandler.
-
-        Args:
-            db_connector: An instance of DatabaseConnector for database operations.
-
-        """
+        """Initialize YoutubeDownloadHandler."""
         self.mt_connector = MeTubeConnector()
         self.db_connector = db_connector
 
@@ -100,22 +83,7 @@ class YoutubeDownloadHandler(DownloadHandlerBase):
         session_id: str | None = None,
         **kwargs,
     ) -> None:
-        """Download music from a YouTube URL.
-
-        Args:
-            url: The YouTube URL to download from.
-            auto_download: Whether to mark an artist for auto-download.
-                This is only applicable if the URL is a channel URL. Default is False.
-            download_format: The desired download_format for the download.
-                Default is "mp3".
-            quality: The desired quality for the download. Default is "Best".
-            session_id: Optional session ID to attach to logged events.
-            **kwargs: Additional keyword arguments.
-
-        Raises:
-            ValueError: If the URL format is unsupported.
-
-        """
+        """Download music from a YouTube URL."""
         add_without_download = kwargs.get("add_without_download", False)
 
         if "channel" in url or "/@" in url or url.strip().startswith("@"):
@@ -148,28 +116,21 @@ class YoutubeDownloadHandler(DownloadHandlerBase):
         add_without_download: bool = False,
         session_id: str | None = None,
     ) -> None:
-        """Handle adding a YouTube channel URL to the database.
-
-        Args:
-            channel_url: The YouTube channel URL.
-            auto_download: Whether to mark the artist for auto-download.
-            quality: The desired quality for the downloads.
-            download_format: The desired download_format for the downloads.
-            add_without_download: If True, will add albums to the database
-                without queuing downloads. Default is False.
-            session_id: is accepted and propagated to YoutubeAlbumFetcher
-                and MeTubeConnector.
-
-        """
+        """Handle adding a YouTube channel URL to the database."""
+        clean_channel_url = _strip_query_params(channel_url)
         fetcher = YoutubeAlbumFetcher()
-        canonical_channel_id = fetcher.resolve_channel_id(channel_url)
+        canonical_channel_id = fetcher.resolve_channel_id(clean_channel_url)
+        has_uc_id = canonical_channel_id.startswith("UC") and (
+            "/" not in canonical_channel_id
+        )
         canonical_channel_url = (
             f"https://music.youtube.com/channel/{canonical_channel_id}"
-            if canonical_channel_id.startswith("UC")
-            else channel_url
+            if has_uc_id
+            else clean_channel_url
         )
 
-        album_urls = fetcher.get_album_ids(channel_url, session_id=session_id)
+        lookup_target = canonical_channel_id if has_uc_id else clean_channel_url
+        album_urls = fetcher.get_album_ids(lookup_target, session_id=session_id)
 
         self.db_connector.add_artist(canonical_channel_url, auto_download=auto_download)
         for raw_album_url in album_urls:
@@ -226,15 +187,7 @@ class YoutubeDownloadHandler(DownloadHandlerBase):
                 _log_added_song(song_url, song_id, album_url, session_id=session_id)
 
     def get_warning(self, url: str) -> str | None:
-        """Get a warning message for the given URL, if applicable.
-
-        Args:
-            url: The YouTube URL to check.
-
-        Returns:
-            A warning message if applicable, otherwise None.
-
-        """
+        """Get a warning message for the given URL, if applicable."""
         if "youtube.com" in url and "music.youtube.com" not in url:
             return (
                 "Using youtube.com links instead of music.youtube.com links "

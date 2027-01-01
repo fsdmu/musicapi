@@ -148,7 +148,7 @@ def test_add_song(db):
 @patch("sqlalchemy.create_engine")
 def test_get_engine(mock_create_engine, driver):
     """Test the _get_engine method of DatabaseConnector with different drivers."""
-    user, pw, host, port, db = "User1", "Pass1", "Url1", "Port1", "Db1"
+    user, pw, host, port, db = "User1", "Pass1", "Url1", "3306", "Db1"
     driver = driver if driver else "mysql+mysqlconnector"
     mock_env = {
         "DB_USER": user,
@@ -167,8 +167,13 @@ def test_get_engine(mock_create_engine, driver):
 
     assert result == mock_engine_instance
 
-    expected_conn_str = f"{driver}://{user}:{pw}@{host}:{port}/{db}"
-    mock_create_engine.assert_called_once_with(expected_conn_str)
+    called_url = mock_create_engine.call_args.args[0]
+    assert called_url.drivername == driver
+    assert called_url.username == user
+    assert called_url.password == pw
+    assert called_url.host == host
+    assert called_url.port == 3306
+    assert called_url.database == db
 
 
 @pytest.mark.parametrize(

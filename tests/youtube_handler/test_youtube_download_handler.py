@@ -174,7 +174,7 @@ def test_handle_channel_url(
     )
 
     fetcher_instance.resolve_channel_id.assert_called_once_with(url)
-    fetcher_instance.get_album_ids.assert_called_once_with(url, session_id=None)
+    fetcher_instance.get_album_ids.assert_called_once_with(channel_id, session_id=None)
 
     mock_db_connector.add_artist.assert_called_once_with(
         canonical_url, auto_download=auto_download
@@ -194,6 +194,40 @@ def test_handle_channel_url(
         album_url, session_id=None
     )
     mock_db_connector.add_song.assert_called_once_with(song_url)
+
+
+@patch("src.youtube_handler.youtube_download_handler.DatabaseConnector")
+@patch("src.youtube_handler.youtube_download_handler.MeTubeConnector")
+@patch("src.youtube_handler.youtube_download_handler.YoutubeAlbumFetcher")
+def test_handle_channel_url_strips_query_params(
+    mock_youtube_album_fetcher,
+    mock_me_tube_connector,
+    mock_db_connector,
+):
+    """Strip tracking query parameters before resolving and storing artist URLs."""
+    channel_id = "UC1234567890abcdefghijkl"
+    raw_url = "https://music.youtube.com/@FallingInReverse?si=LcvNotcfAzG8bZKs&drli=1"
+    clean_url = "https://music.youtube.com/@FallingInReverse"
+    canonical_url = f"https://music.youtube.com/channel/{channel_id}"
+
+    fetcher_instance = mock_youtube_album_fetcher.return_value
+    fetcher_instance.resolve_channel_id.return_value = channel_id
+    fetcher_instance.get_album_ids.return_value = []
+
+    handler = YoutubeDownloadHandler(db_connector=mock_db_connector)
+    handler._handle_channel_url(
+        raw_url,
+        auto_download=True,
+        quality="Best",
+        download_format="mp3",
+    )
+
+    fetcher_instance.resolve_channel_id.assert_called_once_with(clean_url)
+    fetcher_instance.get_album_ids.assert_called_once_with(channel_id, session_id=None)
+    mock_db_connector.add_artist.assert_called_once_with(
+        canonical_url, auto_download=True
+    )
+    assert not mock_me_tube_connector().queue_download.called
 
 
 @pytest.mark.parametrize("auto_download", [True, False])
@@ -231,7 +265,7 @@ def test_handle_channel_url_download_error(
             session_id=None,
         )
 
-    fetcher_instance.get_album_ids.assert_called_once_with(url, session_id=None)
+    fetcher_instance.get_album_ids.assert_called_once_with(channel_id, session_id=None)
     mock_db_connector.add_artist.assert_called_once_with(
         canonical_url, auto_download=auto_download
     )

@@ -26,7 +26,9 @@ _CHANNEL_ID_RE = re.compile(r"\b(UC[a-zA-Z0-9_-]{22})\b")
 _CANONICAL_CHANNEL_RE = re.compile(
     r"https?://(?:www\.|music\.)?youtube\.com/channel/(UC[a-zA-Z0-9_-]{22})"
 )
-_EXTERNAL_ID_RE = re.compile(r'"externalId"\s*:\s*"(UC[a-zA-Z0-9_-]{22})"')
+_EXTERNAL_ID_RE = re.compile(
+    r'"(?:externalId|channelId|browseId)"\s*:\s*"(UC[a-zA-Z0-9_-]{22})"'
+)
 
 # Shared unauthenticated YTMusic client for class-level helpers.
 _shared_ytmusic: YTMusic | None = None
@@ -84,13 +86,16 @@ class YoutubeAlbumFetcher:
         if not handle:
             return cleaned
 
-        cached = self._handle_cache.get(handle)
+        handle_key = handle.casefold()
+        cached = self._handle_cache.get(handle_key)
         if cached:
             return cached
 
         resolved = self._resolve_handle_channel_id(handle)
+        if not resolved:
+            resolved = self._resolve_handle_via_search(handle)
         if resolved:
-            self._handle_cache[handle] = resolved
+            self._handle_cache[handle_key] = resolved
             logger.info(f"[handle] Resolved {handle} -> {resolved}")
             return resolved
 
@@ -131,20 +136,7 @@ class YoutubeAlbumFetcher:
         album_url: str,
         session_id: str | None = None,
     ) -> list[str]:
-        """Return individual song URLs for a YouTube Music album or playlist.
-
-        Called from ``MeTubeConnector._download_url`` to expand an album URL
-        into its constituent tracks before queueing them.
-
-        ``session_id`` is an optional correlation ID supplied by the caller
-        (MeTube connector uses it for event-log grouping). It is accepted for
-        interface compatibility but not used here — the YTMusic client is
-        shared and stateless per call.
-
-        Supports both URL forms:
-          - https://music.youtube.com/playlist?list=OLAK5uy_...  (playlist)
-          - https://music.youtube.com/browse/MPREb_...           (browse)
-        """
+        """Return individual song URLs for a YouTube Music album or playlist."""
         playlist_id, browse_id = YoutubeAlbumFetcher._parse_album_url(album_url)
         if not playlist_id and not browse_id:
             raise ValueError(f"Unsupported album URL: {album_url}")
@@ -217,7 +209,7 @@ class YoutubeAlbumFetcher:
         if not value:
             return None
         if value.startswith("@"):
-            return value.split("/", 1)[0]
+            return value.split("/", 1)[0].split("?", 1)[0]
         parsed = urlparse(value)
         path = parsed.path.lstrip("/")
         if path.startswith("@"):
@@ -250,6 +242,28 @@ class YoutubeAlbumFetcher:
                     return match.group(1)
             except requests.RequestException:
                 continue
+        return None
+
+    def _resolve_handle_via_search(self, handle: str) -> str | None:
+        """Fallback: resolve an @handle via YTMusic artist search."""
+        raw_name = handle.lstrip("@").replace("_", " ").replace("-", " ")
+        spaced = re.sub(r"(?<!^)(?=[A-Z])", " ", raw_name).strip()
+        queries = [q for q in (spaced, raw_name) if len(q) >= 2]
+        target_compact = re.sub(r"[^a-z0-9]", "", handle.casefold())
+
+        for query in queries:
+            try:
+                results = self.ytmusic.search(query, filter="artists", limit=5) or []
+            except Exception:
+                continue
+            for item in results:
+                browse_id = item.get("browseId") or ""
+                if not _CHANNEL_ID_RE.fullmatch(browse_id):
+                    continue
+                artist_name = item.get("artist") or item.get("name") or ""
+                name_compact = re.sub(r"[^a-z0-9]", "", artist_name.casefold())
+                if name_compact == target_compact or target_compact in name_compact:
+                    return browse_id
         return None
 
     @classmethod
@@ -312,11 +326,9 @@ class YoutubeAlbumFetcher:
 
         strategy_results: list[tuple[str, list[dict[str, Any]]]] = []
 
-        # --- Primary strategy: manual pagination over every release section ---
         paginated = self._get_albums_via_pagination(channel_id, artist_details)
         strategy_results.append(("1-manual-pagination", paginated))
 
-        # --- Fallbacks (search, preloaded) for anything pagination missed ---
         if artist_name:
             strategy_results.append(
                 (
@@ -325,14 +337,12 @@ class YoutubeAlbumFetcher:
                 )
             )
 
-        # Preloaded results from every section, as a last resort.
         preloaded: list[dict[str, Any]] = []
         for section_key in RELEASE_SECTIONS:
             section = artist_details.get(section_key) or {}
             preloaded.extend(self._collect_section_results(section))
         strategy_results.append(("3-preloaded", preloaded))
 
-        # Merge and dedupe
         merged: list[dict[str, Any]] = []
         seen: set[str] = set()
         for label, entries in strategy_results:
@@ -512,7 +522,6 @@ class YoutubeAlbumFetcher:
         if not isinstance(album, dict):
             return None
 
-        # Fast path — playlist ID already present.
         playlist_id = album.get("playlistId") or album.get("audioPlaylistId")
         if isinstance(playlist_id, str) and playlist_id.startswith(
             ("OLAK5uy_", "VLOLAK5uy_")
@@ -525,7 +534,6 @@ class YoutubeAlbumFetcher:
         if not isinstance(browse_id, str) or not browse_id:
             return None
 
-        # Cache hit?
         if browse_id in self._playlist_id_cache:
             cached = self._playlist_id_cache[browse_id]
             return (

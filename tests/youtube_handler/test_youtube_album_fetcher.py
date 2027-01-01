@@ -1,4 +1,4 @@
-"""Smoke tests for YoutubeAlbumFetcher after the InnerTube refactor."""
+"""Smoke and unit tests for YoutubeAlbumFetcher after the InnerTube refactor."""
 
 from unittest.mock import MagicMock, patch
 
@@ -90,6 +90,31 @@ def test_resolve_handle_url_to_channel_id():
         resolved = fetcher.resolve_channel_id("https://music.youtube.com/@Apsilon_21")
 
     assert resolved == channel_id
+
+
+def test_resolve_handle_via_search_fallback_and_cache():
+    """Fall back to YTMusic artist search when HTML sniffing returns nothing."""
+    channel_id = "UC1234567890abcdefghijkl"
+    yt = MagicMock()
+    yt.search.return_value = [
+        {"browseId": channel_id, "artist": "Falling In Reverse"},
+    ]
+
+    with patch(
+        "src.youtube_handler.youtube_album_fetcher.requests.get",
+        return_value=MagicMock(ok=False, url="", text=""),
+    ):
+        fetcher = YoutubeAlbumFetcher(ytmusic=yt)
+        resolved = fetcher.resolve_channel_id(
+            "https://music.youtube.com/@FallingInReverse"
+        )
+        cached = fetcher.resolve_channel_id(
+            "https://music.youtube.com/@fallinginreverse"
+        )
+
+    assert resolved == channel_id
+    assert cached == channel_id
+    assert yt.search.call_count == 1
 
 
 # --- get_album_ids / get_album_songs with mocked YTMusic ---
