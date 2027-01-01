@@ -76,35 +76,30 @@ class YoutubeAlbumFetcher:
     # ------------------------------------------------------------------ #
     # Public API
     # ------------------------------------------------------------------ #
-    @staticmethod
-    def _resolve_handle_channel_id(handle: str, timeout: float = 10.0) -> str | None:
-        """Resolve a YouTube / YT Music @handle to a canonical UC... channel ID."""
-        headers = {"User-Agent": "Mozilla/5.0"}
-        cookies = {"CONSENT": "PENDING+987"}
-        candidates = (
-            f"https://music.youtube.com/{handle}",
-            f"https://www.youtube.com/{handle}",
-        )
-        for url in candidates:
-            try:
-                resp = requests.get(
-                    url,
-                    headers=headers,
-                    cookies=cookies,
-                    timeout=timeout,
-                    allow_redirects=True,
-                )
-                if not resp.ok or "consent.youtube.com" in resp.url:
-                    continue
-                if match := _CHANNEL_ID_RE.search(resp.url):
-                    return match.group(1)
-                if match := _CANONICAL_CHANNEL_RE.search(resp.text):
-                    return match.group(1)
-                if match := _EXTERNAL_ID_RE.search(resp.text):
-                    return match.group(1)
-            except requests.RequestException:
-                continue
-        return None
+    def resolve_channel_id(self, channel_or_handle: str) -> str:
+        """Resolve a channel ID, /channel/UC... URL, or @handle to a channel ID."""
+        cleaned = self._sanitize_channel_id(channel_or_handle)
+        if cleaned.startswith("UC") and "/" not in cleaned:
+            return cleaned
+
+        handle = self._extract_handle(channel_or_handle)
+        if not handle:
+            return cleaned
+
+        handle_key = handle.casefold()
+        cached = self._handle_cache.get(handle_key)
+        if cached:
+            return cached
+
+        resolved = self._resolve_handle_channel_id(handle)
+        if not resolved:
+            resolved = self._resolve_handle_via_search(handle)
+        if resolved:
+            self._handle_cache[handle_key] = resolved
+            logger.info(f"[handle] Resolved {handle} -> {resolved}")
+            return resolved
+
+        return cleaned
 
     def get_album_ids(
         self, channel_id: str, session_id: str | None = None
@@ -225,6 +220,7 @@ class YoutubeAlbumFetcher:
     def _resolve_handle_channel_id(handle: str, timeout: float = 10.0) -> str | None:
         """Resolve a YouTube / YT Music @handle to a canonical UC... channel ID."""
         headers = {"User-Agent": "Mozilla/5.0"}
+        cookies = {"CONSENT": "PENDING+987"}
         candidates = (
             f"https://music.youtube.com/{handle}",
             f"https://www.youtube.com/{handle}",
@@ -234,10 +230,11 @@ class YoutubeAlbumFetcher:
                 resp = requests.get(
                     url,
                     headers=headers,
+                    cookies=cookies,
                     timeout=timeout,
                     allow_redirects=True,
                 )
-                if not resp.ok:
+                if not resp.ok or "consent.youtube.com" in resp.url:
                     continue
                 if match := _CHANNEL_ID_RE.search(resp.url):
                     return match.group(1)
@@ -262,7 +259,11 @@ class YoutubeAlbumFetcher:
 
         target_compact = re.sub(r"[^a-z0-9]", "", handle.casefold())
         target_no_official = re.sub(r"official$", "", target_compact)
-        tokens = [t for t in re.split(r"[^a-z0-9]+", no_official.casefold()) if len(t) >= 3]
+        tokens = [
+            t
+            for t in re.split(r"[^a-z0-9]+", no_official.casefold())
+            if len(t) >= 3
+        ]
 
         for query in queries:
             try:
@@ -337,13 +338,18 @@ class YoutubeAlbumFetcher:
 
         artist_name = ""
         artist_details: dict[str, Any] = {}
-        try:
-            artist_details = self.ytmusic.get_artist(channel_id) or {}
-            artist_name = artist_details.get("name") or ""
-        except Exception as e:
+        if _CHANNEL_ID_RE.fullmatch(channel_id):
+            try:
+                artist_details = self.ytmusic.get_artist(channel_id) or {}
+                artist_name = artist_details.get("name") or ""
+            except Exception as e:
+                logger.warning(
+                    f"get_artist failed for {channel_id}: "
+                    f"{type(e).__name__}: {str(e).splitlines()[0][:200]}"
+                )
+        else:
             logger.warning(
-                f"get_artist failed for {channel_id}: "
-                f"{type(e).__name__}: {str(e).splitlines()[0][:200]}"
+                f"Skipping get_artist for non-UC channel identifier: {channel_id!r}"
             )
 
         logger.info(
