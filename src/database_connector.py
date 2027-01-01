@@ -5,6 +5,7 @@ from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy import Engine, Row, Select, insert, select
+from sqlalchemy.engine import URL
 from sqlalchemy.orm import DeclarativeBase
 
 
@@ -237,7 +238,7 @@ class DatabaseConnector:
             A SQLAlchemy Engine instance.
 
         Raises:
-            RuntimeError: If any required environment variables are missing.
+            RuntimeError: If any required environment variables are missing or invalid.
 
         """
         user = os.environ.get("DB_USER")
@@ -252,4 +253,17 @@ class DatabaseConnector:
         if any(v in [None, ""] for v in all_vars):
             raise RuntimeError("Database environment variables are not fully set.")
 
-        return sa.create_engine(f"{driver}://{user}:{password}@{url}:{port}/{database}")
+        try:
+            port_num = int(port)  # type: ignore[arg-type]
+        except ValueError as e:
+            raise RuntimeError(f"Invalid DB_PORT value: {port!r}") from e
+
+        engine_url = URL.create(
+            drivername=driver,
+            username=user,
+            password=password,
+            host=url,
+            port=port_num,
+            database=database,
+        )
+        return sa.create_engine(engine_url)
